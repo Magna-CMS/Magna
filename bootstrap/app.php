@@ -34,7 +34,17 @@ use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 // Before anything resolves a Magna class: a core update replaces src/Magna but
 // never vendor/, so classes added by a release are missing from the classmap
 // the site was installed with. See bootstrap/magna-autoload.php.
-spl_autoload_register((require __DIR__.'/magna-autoload.php')(__DIR__.'/../src/Magna'));
+//
+// Guarded because this file runs once per APPLICATION instance while
+// spl_autoload_register() is per PROCESS. A php-fpm request never sees the
+// difference, but anything that builds many applications in one process —
+// every test in a suite run, an Octane worker recycling — would otherwise
+// stack one more copy of this closure onto the autoloader chain each time,
+// and every class-lookup miss then walks all of them.
+if (! defined('MAGNA_CORE_FALLBACK_AUTOLOAD_REGISTERED')) {
+    define('MAGNA_CORE_FALLBACK_AUTOLOAD_REGISTERED', true);
+    spl_autoload_register((require __DIR__.'/magna-autoload.php')(__DIR__.'/../src/Magna'));
+}
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
