@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Magna\Marketplace;
 
+use Magna\Support\ComposerPathRepository;
+
 /**
  * Makes a site's composer.json usable again before Composer is asked to run.
  *
@@ -180,14 +182,7 @@ final class ComposerManifestRepair
 
     private function absolute(string $url): string
     {
-        // A Windows path ("C:/Users/...") is absolute here too: on Linux it is
-        // not, and joining it onto the base path would still name nothing, but
-        // saying so plainly keeps the message honest about what was dropped.
-        $isAbsolute = str_starts_with($url, '/')
-            || str_starts_with($url, DIRECTORY_SEPARATOR)
-            || preg_match('#^[A-Za-z]:[/\\\\]#', $url) === 1;
-
-        return $isAbsolute ? $url : $this->basePath.DIRECTORY_SEPARATOR.$url;
+        return ComposerPathRepository::resolve($this->basePath, $url);
     }
 
     /** Only the constraints that Packagist alone can never satisfy. */

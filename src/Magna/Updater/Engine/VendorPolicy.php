@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Magna\Updater\Engine;
 
+use Magna\Support\ComposerPathRepository;
+
 /**
  * Whether a site's vendor/ can simply become the archive's.
  *
@@ -220,10 +222,7 @@ final class VendorPolicy
             return false;
         }
 
-        $url = str_replace('\\', '/', $repository['url']);
-        $absolute = preg_match('#^(/|[A-Za-z]:/)#', $url) === 1;
-
-        return ! is_dir($absolute ? $url : rtrim($this->sitePath, '/\\').'/'.$url);
+        return ! is_dir(ComposerPathRepository::resolve($this->sitePath, $repository['url']));
     }
 
     /**

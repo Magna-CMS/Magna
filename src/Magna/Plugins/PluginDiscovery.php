@@ -7,6 +7,7 @@ namespace Magna\Plugins;
 use Illuminate\Support\Facades\Schema;
 use JsonException;
 use Magna\Plugins\Exceptions\InvalidManifestException;
+use Magna\Support\ComposerPathRepository;
 
 /**
  * Locates Magna plugins from these sources (a third, licence-installed, below):
@@ -241,6 +242,13 @@ final class PluginDiscovery
      * doesn't necessarily match its Composer package name, so comparing
      * against require/require-dev keys directly isn't reliable).
      *
+     * A URL is only relative to this checkout when it is written that way.
+     * Joining an absolute one onto basePath built "C:/app/C:/app/plugins-dev/
+     * magna/forms", which realpath() could not resolve and no discovered
+     * manifest directory could match, so every plugin wired that way — the
+     * shape bin/build-release.php itself writes — vanished from discovery and
+     * was reported as not installed. ComposerPathRepository holds the rule.
+     *
      * @return list<string>
      */
     private function composerPathRepositoryDirs(): array
@@ -273,7 +281,7 @@ final class PluginDiscovery
                 continue;
             }
 
-            $dirs[] = $this->normalizePath($this->basePath.'/'.$repo['url']);
+            $dirs[] = $this->normalizePath(ComposerPathRepository::resolve($this->basePath, $repo['url']));
         }
 
         return $dirs;
