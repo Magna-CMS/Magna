@@ -11,6 +11,7 @@ use Filament\Pages\Page;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\Facades\Log;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
+use Magna\Admin\Concerns\RequiresMagnaPages;
 use Magna\Admin\Concerns\ShowsMarketplaceDetails;
 use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
 use Magna\Licensing\LicenseClient;
@@ -46,6 +47,7 @@ class ThemesPage extends Page
         // imports demo content if "Include demo content" was ticked.
         onOrderSettled as installSettledOrder;
     }
+    use RequiresMagnaPages;
 
     // "See more" on a Browse card: the full store listing in a modal.
     use ShowsMarketplaceDetails;

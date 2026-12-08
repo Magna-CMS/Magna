@@ -23,6 +23,7 @@ uses(TestCase::class, RefreshDatabase::class);
 function themesUpdatesAdmin(): User
 {
     config(['magna.themes_path' => dirname(__DIR__, 2).'/Fixtures/themes']);
+    recordMagnaPagesEnabled();
 
     $user = User::factory()->create();
     $role = Role::factory()->create();

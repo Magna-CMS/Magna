@@ -9,6 +9,10 @@
       $activeName  — vendor/name of the active theme, or null
 --}}
 
+@if ($this->pagesState !== 'enabled')
+    @include('magna::admin.partials.themes.pages-gate')
+@else
+
 {{-- ── Page header ──────────────────────────────────────────────────────────── --}}
 <div class="flex items-start justify-between gap-4 mb-1">
     <div>
@@ -272,6 +276,8 @@
 ])
 
 @include('magna::admin.partials.checkout')
+
+@endif
 
 <x-filament-actions::modals />
 
