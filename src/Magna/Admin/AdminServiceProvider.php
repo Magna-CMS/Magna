@@ -7,9 +7,11 @@ namespace Magna\Admin;
 use Filament\Facades\Filament;
 use Filament\Navigation\NavigationGroup;
 use Filament\Navigation\NavigationItem;
+use Filament\Panel;
 use Filament\View\PanelsRenderHook;
 use Filament\Widgets\Widget;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Contracts\View\View as ViewContract;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
@@ -19,6 +21,7 @@ use Magna\Contracts\RegistersAdminNavigation;
 use Magna\Contracts\RegistersDashboardWidgets;
 use Magna\Contracts\RegistersSettingsPages;
 use Magna\Plugins\PluginManager;
+use RuntimeException;
 use Throwable;
 
 class AdminServiceProvider extends ServiceProvider
@@ -155,7 +158,7 @@ class AdminServiceProvider extends ServiceProvider
         $this->registerNavigationGroupOrder($navGroups);
 
         if ($widgets !== [] || $settingPages !== []) {
-            $panel = Filament::getPanel('magna');
+            $panel = $this->magnaPanel();
 
             if ($widgets !== []) {
                 $panel->widgets(array_merge(
@@ -197,7 +200,7 @@ class AdminServiceProvider extends ServiceProvider
     {
         // One call, once per boot: the panel's navigationGroups() APPENDS to
         // what is registered, so the whole ordered list goes in together.
-        Filament::getPanel('magna')->navigationGroups(
+        $this->magnaPanel()->navigationGroups(
             $this->orderedNavigationGroups($pluginGroups),
         );
     }
@@ -215,7 +218,8 @@ class AdminServiceProvider extends ServiceProvider
         $byLabel = [];
 
         foreach ($pluginGroups as $group) {
-            $label = (string) $group->getLabel();
+            $label = $group->getLabel();
+            $label = $label instanceof Htmlable ? $label->toHtml() : ($label ?? '');
 
             if (! in_array($label, $core, true)) {
                 $byLabel[$label] ??= $group;
@@ -257,7 +261,7 @@ class AdminServiceProvider extends ServiceProvider
      */
     private function registerErrorExperience(): void
     {
-        Filament::getPanel('magna')
+        $this->magnaPanel()
             ->registerErrorNotification(
                 title: 'Your session expired',
                 body: 'Reloading so you can sign in again…',
@@ -301,5 +305,21 @@ class AdminServiceProvider extends ServiceProvider
         }
 
         return $labels;
+    }
+
+    /**
+     * The magna panel, typed non-null: Filament::getPanel() is nullable since
+     * Filament 5.12, but this panel is registered unconditionally by
+     * AdminPanelProvider, so its absence is a wiring bug worth an exception.
+     */
+    private function magnaPanel(): Panel
+    {
+        $panel = Filament::getPanel('magna');
+
+        if (! $panel instanceof Panel) {
+            throw new RuntimeException('The [magna] admin panel is not registered.');
+        }
+
+        return $panel;
     }
 }
