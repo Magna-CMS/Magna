@@ -37,6 +37,7 @@ class PluginManager
         private readonly PluginContractWirer $contractWirer,
         private readonly PluginSettingsPurger $settingsPurger,
         private readonly PluginCacheInvalidator $cacheInvalidator,
+        private readonly PluginBootOrder $bootOrder,
     ) {}
 
     /**
@@ -71,12 +72,8 @@ class PluginManager
                 ->refusesBoot($record->name, (bool) $record->requires_license)
         );
 
-        // Register/boot in dependency order (a plugin's dependencies boot first).
-        // enable() already validates the graph, so a failure here means on-disk
-        // state drifted (e.g. a dependency was disabled) — fall back to a stable
-        // name order rather than bricking the panel, and let the per-plugin
-        // guards below auto-disable anything that then fails to boot.
-        $order = $this->resolveBootOrder($records);
+        // Register/boot in dependency order; never refuses — see PluginBootOrder.
+        $order = $this->bootOrder->resolve($records);
 
         // First pass — register() on every plugin (so container bindings are in place for boot()).
         // A plugin whose files were deleted after installation must not crash the entire CMS.
@@ -479,44 +476,6 @@ class PluginManager
         }
 
         return $map;
-    }
-
-    /**
-     * Determine the deterministic boot order for the enabled records. Falls back
-     * to a stable name order (and logs) if the on-disk graph can't be resolved,
-     * so a drifted dependency never prevents the panel from booting.
-     *
-     * @param  Collection<string, PluginRecord>  $records
-     * @return list<string>
-     */
-    private function resolveBootOrder(Collection $records): array
-    {
-        $manifests = [];
-        foreach ($records as $name => $record) {
-            try {
-                $manifests[$name] = Manifest::fromArray($record->manifest);
-            } catch (Throwable) {
-                // Skip — the register() pass will auto-disable it below.
-            }
-        }
-
-        try {
-            $order = $this->dependencies->resolveBootOrder($manifests);
-        } catch (DependencyException $e) {
-            Log::error('Plugin dependency resolution failed; booting in name order. '.$e->getMessage());
-            $order = array_keys($manifests);
-            sort($order);
-        }
-
-        // Append any record whose manifest failed to parse so the register()
-        // pass still runs (and auto-disables it).
-        foreach ($records as $name => $record) {
-            if (! in_array($name, $order, true)) {
-                $order[] = $name;
-            }
-        }
-
-        return $order;
     }
 
     /**
