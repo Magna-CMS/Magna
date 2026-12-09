@@ -240,9 +240,12 @@ it('declares no NOT NULL timestamp column without a default', function (): void 
     // not boot the application.
     $root = dirname(__DIR__, 3);
 
+    // First-party only, like the duplication scanner: client products in
+    // plugins-dev must not veto a core release (the 1.4.8 lesson that moved
+    // release-gates.php off the Plugins glob).
     $migrations = array_merge(
         glob($root.'/database/migrations/*.php') ?: [],
-        glob($root.'/plugins-dev/*/*/database/migrations/*.php') ?: [],
+        glob($root.'/plugins-dev/magna/*/database/migrations/*.php') ?: [],
     );
 
     expect($migrations)->not->toBe([]);
