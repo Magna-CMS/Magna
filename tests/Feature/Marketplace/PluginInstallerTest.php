@@ -384,3 +384,110 @@ it('does not fail an install because its assets could not be published', functio
         ->withArgs(fn (string $message): bool => str_contains($message, 'admin assets'))
         ->once();
 });
+
+/**
+ * A discoverable acme/ghost 1.0.0 under a throwaway root, shared by the
+ * installer and the manager, so a run gets past the manifest check to
+ * enable(). Returns the root to delete.
+ */
+function discoverableFailedEnablePlugin(): string
+{
+    $fixture = sys_get_temp_dir().'/magna_failed_enable_'.uniqid();
+    mkdir($fixture.'/vendor/composer', 0777, true);
+    mkdir($fixture.'/vendor/acme/ghost', 0777, true);
+    file_put_contents($fixture.'/vendor/composer/installed.json', json_encode([
+        'packages' => [['name' => 'acme/ghost', 'type' => 'magna-plugin']],
+    ]));
+    file_put_contents($fixture.'/vendor/acme/ghost/magna.json', json_encode(failedEnableManifest('1.0.0')));
+
+    app()->instance(PluginDiscovery::class, new PluginDiscovery($fixture));
+    app()->forgetInstance(PluginManager::class);
+
+    return $fixture;
+}
+
+/** @return array<string, mixed> */
+function failedEnableManifest(string $version): array
+{
+    return [
+        'name' => 'acme/ghost', 'displayName' => 'Ghost', 'description' => 'x', 'version' => $version,
+        'author' => 'Acme', 'license' => 'MIT', 'compat' => ['magna' => '^1.0'],
+        'entry' => 'Acme\Ghost\GhostPlugin', 'permissions' => [],
+    ];
+}
+
+/**
+ * A manager whose enable() fails the way it did for Magna Pages on MariaDB:
+ * after the plugins row is committed, while creating content-type tables.
+ * uninstall() and everything else are the real ones.
+ */
+function managerFailingAfterRecord(): PluginManager
+{
+    // The real manager's collaborators, as the container wired them.
+    $real = app(PluginManager::class);
+    $args = array_map(
+        fn (ReflectionParameter $parameter): mixed => (new ReflectionProperty(PluginManager::class, $parameter->getName()))->getValue($real),
+        (new ReflectionMethod(PluginManager::class, '__construct'))->getParameters(),
+    );
+
+    $manager = new class(...$args) extends PluginManager
+    {
+        public function enable(string $name): void
+        {
+            PluginRecord::query()->updateOrCreate(['name' => $name], [
+                'display_name' => 'Ghost',
+                'version' => '1.0.0',
+                'enabled' => true,
+                'base_path' => base_path('vendor/'.$name),
+                'enabled_at' => now(),
+                'manifest' => failedEnableManifest('1.0.0'),
+            ]);
+
+            throw new RuntimeException('SQLSTATE[42000]: 1071 Specified key was too long; max key length is 3072 bytes');
+        }
+    };
+    app()->instance(PluginManager::class, $manager);
+
+    return $manager;
+}
+
+// On a live 1.7.4 site, enabling Magna Pages failed after enable() had
+// committed its plugins row. The rollback removed the package and kept the
+// row: the Plugins page listed an installed, inactive plugin with no files,
+// whose Enable button did nothing.
+it('leaves no plugin record behind when a fresh install fails to enable', function (): void {
+    $fixture = discoverableFailedEnablePlugin();
+    managerFailingAfterRecord();
+    fakeMarket([['package' => 'acme/ghost', 'name' => 'Ghost', 'version' => '1.0.0', 'compat' => '^1.0']]);
+    $runner = fakeRunner();
+
+    try {
+        $state = app(PluginInstaller::class)->install('acme/ghost');
+
+        expect($state)->toBe(InstallState::Failed)
+            ->and(PluginInstaller::progress('acme/ghost')['message'])->toContain('1071')
+            ->and($runner->commands)->toContain(['remove', 'acme/ghost'])
+            ->and(PluginRecord::query()->where('name', 'acme/ghost')->exists())->toBeFalse();
+    } finally {
+        File::deleteDirectory($fixture);
+    }
+});
+
+it('keeps a plugin record that existed before the failed install', function (): void {
+    $fixture = discoverableFailedEnablePlugin();
+    PluginRecord::query()->create([
+        'name' => 'acme/ghost', 'display_name' => 'Ghost', 'version' => '0.9.0', 'enabled' => false,
+        'base_path' => base_path('vendor/acme/ghost'), 'manifest' => failedEnableManifest('0.9.0'),
+    ]);
+    managerFailingAfterRecord();
+    fakeMarket([['package' => 'acme/ghost', 'name' => 'Ghost', 'version' => '1.0.0', 'compat' => '^1.0']]);
+    fakeRunner();
+
+    try {
+        expect(app(PluginInstaller::class)->install('acme/ghost'))->toBe(InstallState::Failed)
+            ->and(PluginInstaller::progress('acme/ghost')['message'])->toContain('1071')
+            ->and(PluginRecord::query()->where('name', 'acme/ghost')->exists())->toBeTrue();
+    } finally {
+        File::deleteDirectory($fixture);
+    }
+});

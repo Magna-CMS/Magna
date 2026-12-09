@@ -64,6 +64,7 @@ require_once __DIR__.'/support/release-composer.php';
 // The release manifest and its assembly, same arrangement.
 require_once __DIR__.'/support/release-manifest.php';
 require_once __DIR__.'/support/release-public.php';
+require_once __DIR__.'/support/release-filament.php';
 // The quality gates a release must pass before it is staged; see there for
 // what runs and why `--skip-gates` is an emergency, not a shortcut.
 require_once __DIR__.'/support/release-gates.php';
@@ -511,6 +512,36 @@ foreach ($tree as $file) {
 if ($docs > 0) {
     say("  removed {$docs} vendor documentation files");
 }
+
+// ---------------------------------------------------------------------------
+// Filament's panel assets, from the Filament this release bundles. The copies
+// tracked under public/ come from whichever Filament the committing checkout
+// had, and v1.7.4 shipped one that predated its vendor/ — the panel never
+// booted. Publish them from the staged vendor/, then refuse to zip anything
+// that still differs (bin/support/release-filament.php has the whole story).
+// ---------------------------------------------------------------------------
+say('Publishing Filament assets from the bundled vendor/', C_GREEN);
+passthru(sprintf(
+    '%s %s filament:assets --no-interaction 2>&1',
+    escapeshellarg($phpBin),
+    escapeshellarg($stage.'/artisan'),
+), $code);
+if ($code !== 0) {
+    rrmdir($stage);
+    fail('filament:assets failed in the staged release. See output above.');
+}
+// Booting the staged app wrote its package and service manifests; a release
+// ships none, so the target builds them from its own vendor/.
+foreach (glob($stage.'/bootstrap/cache/*.php') ?: [] as $manifest) {
+    @unlink($manifest);
+}
+
+$assetDrift = release_filament_asset_drift($stage);
+if ($assetDrift !== []) {
+    rrmdir($stage);
+    fail("The panel assets do not match the bundled Filament:\n  ".implode("\n  ", $assetDrift));
+}
+say('  panel assets match vendor/filament');
 
 // ---------------------------------------------------------------------------
 // Root forwarder — the piece that makes "extract to the domain root" work.

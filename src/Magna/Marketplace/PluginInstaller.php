@@ -13,6 +13,7 @@ use Magna\MagnaServiceProvider;
 use Magna\Plugins\PluginDiscovery;
 use Magna\Plugins\PluginInfo;
 use Magna\Plugins\PluginManager;
+use Magna\Plugins\PluginRecord;
 use Magna\Support\Version;
 use Magna\Updater\InstalledVersionRecorder;
 use Throwable;
@@ -33,6 +34,12 @@ class PluginInstaller
 
     /** Which kind of run is in progress, so every failure path words itself right. */
     private bool $runningUpdate = false;
+
+    /**
+     * Whether the plugins table already had a row for the package when this
+     * run started. A rollback only forgets a row this run created.
+     */
+    private bool $recordedBefore = false;
 
     public function __construct(
         private readonly MarketplaceClient $marketplace,
@@ -107,6 +114,7 @@ class PluginInstaller
             // Read BEFORE Composer touches the tree: on an update this is the
             // version to go back to, and after `require` nothing records it.
             $previous = $update ? $this->findInstalled($package)?->manifest->version : null;
+            $this->recordedBefore = PluginRecord::query()->where('name', $package)->exists();
 
             $this->setProgress($package, InstallState::Running, 'Downloading…');
             $required = $this->changeTree(['require', $package.':'.$listing->version]);
@@ -196,9 +204,45 @@ class PluginInstaller
      */
     private function rollBack(string $package, ?string $previousVersion): void
     {
-        $previousVersion === null
-            ? $this->changeTree(['remove', $package])
-            : $this->changeTree(['require', $package.':'.$previousVersion]);
+        if ($previousVersion !== null) {
+            $this->changeTree(['require', $package.':'.$previousVersion]);
+
+            return;
+        }
+
+        $this->forgetFailedInstall($package);
+        $this->changeTree(['remove', $package]);
+    }
+
+    /**
+     * Drop the registration a failed enable() left behind on a fresh install.
+     *
+     * enable() commits the plugins row (enabled) before it creates the
+     * plugin's content-type tables, and that DDL is where it can still fail:
+     * on MariaDB, Magna Pages died there with error 1071. Removing only the
+     * package left the row, so the Plugins page listed an installed plugin
+     * whose files were gone, its Enable button did nothing, and the next boot
+     * auto-disabled it for a missing entry class.
+     *
+     * An uninstall without purge, before Composer removes the files so the
+     * plugin's disable() hook can still load: the row and its content-type
+     * registrations go, and any table the attempt created is kept, which is
+     * how every uninstall treats data. A row that existed before this run is
+     * not this run's to remove.
+     */
+    private function forgetFailedInstall(string $package): void
+    {
+        if ($this->recordedBefore || ! PluginRecord::query()->where('name', $package)->exists()) {
+            return;
+        }
+
+        try {
+            $this->plugins->uninstall($package);
+        } catch (Throwable $e) {
+            // The package still has to come off disk; the operator sees the
+            // enable failure either way, and this is logged with it.
+            Log::warning("Plugin [{$package}] failed to enable and its record could not be removed: {$e->getMessage()}");
+        }
     }
 
     /**
