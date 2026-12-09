@@ -16,6 +16,25 @@ class TableGenerator
         'parent_id', 'position', 'path',
     ];
 
+    /**
+     * Characters of `path` the MySQL/MariaDB (path, locale) index covers.
+     *
+     * InnoDB caps an index key at 3072 bytes (767 on the legacy COMPACT and
+     * REDUNDANT row formats). A full varchar(2048) path under utf8mb4 is
+     * 8192 bytes on its own, so a plain composite index is refused with
+     * `1071 Specified key was too long` and no hierarchical type (Magna
+     * Pages) could ever be created there. 180 characters plus the 10 of
+     * locale is 760 bytes, inside even the legacy limit. A prefix index still
+     * serves the equality lookup URL resolution does: InnoDB narrows on the
+     * prefix and re-checks the full value from the row.
+     */
+    public const MYSQL_PATH_INDEX_PREFIX = 180;
+
+    /** Columns createTable() indexes on their own, for ensurePathIndex()'s repair. */
+    private const SINGLE_COLUMN_INDEXES = [
+        'status', 'locale', 'published_at', 'unpublish_at', 'draft_of', 'updated_at', 'parent_id',
+    ];
+
     public function createTable(ContentType $type): void
     {
         $tableName = $type->tableName();
@@ -47,7 +66,7 @@ class TableGenerator
                 $table->char('parent_id', 26)->nullable()->index();
                 $table->unsignedInteger('position')->default(0);
                 $table->string('path', 2048)->nullable();
-                $table->index(['path', 'locale']);
+                $this->indexPathAndLocale($table);
             }
 
             foreach ($type->columnFields() as $field) {
@@ -68,7 +87,13 @@ class TableGenerator
     {
         $tableName = $type->tableName();
 
-        if (! $type->hierarchical || ! Schema::hasTable($tableName) || Schema::hasColumn($tableName, 'parent_id')) {
+        if (! $type->hierarchical || ! Schema::hasTable($tableName)) {
+            return;
+        }
+
+        if (Schema::hasColumn($tableName, 'parent_id')) {
+            $this->ensurePathIndex($tableName);
+
             return;
         }
 
@@ -78,15 +103,7 @@ class TableGenerator
             $table->string('path', 2048)->nullable();
         });
 
-        try {
-            Schema::table($tableName, function (Blueprint $table): void {
-                $table->index(['path', 'locale']);
-            });
-        } catch (\Throwable $e) {
-            if (! preg_match('/already exists|duplicate/i', $e->getMessage())) {
-                throw $e;
-            }
-        }
+        $this->ensurePathIndex($tableName);
 
         $slugHandle = $this->firstSlugHandle($type);
         if ($slugHandle !== null) {
@@ -166,6 +183,60 @@ class TableGenerator
         DB::table($tableName)
             ->whereNull('translation_group')
             ->update(['translation_group' => DB::raw('id')]);
+    }
+
+    /**
+     * Add the (path, locale) index when the table lacks it, and repair the
+     * table if its absence means createTable() was cut short.
+     *
+     * MySQL does not run DDL in a transaction, and Laravel creates the table
+     * first and adds each index in its own ALTER afterwards. On MySQL-family
+     * installs that predate the prefix index, the (path, locale) ALTER died
+     * with error 1071 and left the table behind with every column but without
+     * that index or any single-column index queued after it. Every later sync
+     * skipped the table because `parent_id` existed. So a missing path index
+     * brings back each index createTable() declares that the table lacks.
+     */
+    private function ensurePathIndex(string $tableName): void
+    {
+        if (Schema::hasIndex($tableName, ['path', 'locale'])) {
+            return;
+        }
+
+        Schema::table($tableName, function (Blueprint $table): void {
+            $this->indexPathAndLocale($table);
+        });
+
+        foreach (self::SINGLE_COLUMN_INDEXES as $column) {
+            if (! Schema::hasIndex($tableName, [$column])) {
+                Schema::table($tableName, function (Blueprint $table) use ($column): void {
+                    $table->index($column);
+                });
+            }
+        }
+    }
+
+    /**
+     * Index the materialized path with its locale, which is how nested URLs
+     * resolve. MySQL-family servers get a prefix index; see
+     * MYSQL_PATH_INDEX_PREFIX for why the whole column cannot be keyed there.
+     */
+    private function indexPathAndLocale(Blueprint $table): void
+    {
+        if (! in_array(DB::getDriverName(), ['mysql', 'mariadb'], true)) {
+            $table->index(['path', 'locale']);
+
+            return;
+        }
+
+        // A raw index must be named; this is the name index() would give it.
+        $connection = DB::connection();
+        $prefix = $connection->getConfig('prefix_indexes') ? $connection->getTablePrefix() : '';
+
+        $table->rawIndex(
+            '`path`('.self::MYSQL_PATH_INDEX_PREFIX.'), `locale`',
+            strtolower($prefix.$table->getTable()).'_path_locale_index',
+        );
     }
 
     private function firstSlugHandle(ContentType $type): ?string
