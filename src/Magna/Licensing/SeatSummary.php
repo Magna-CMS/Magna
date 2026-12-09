@@ -63,7 +63,7 @@ final class SeatSummary
      *
      * Someone whose seats are full is usually adding a site, not moving one —
      * and being told only to release a site turns a sale into a support
-     * conversation. The storefront serves a product at /{vendor}/{package}.
+     * conversation. The storefront serves a product at /store/{vendor}/{package}.
      *
      * @param  array<string, mixed>  $license
      */
@@ -75,7 +75,7 @@ final class SeatSummary
             return null;
         }
 
-        return Marketplace::WEB_BASE.'/'.$slug;
+        return Marketplace::STORE_BASE.'/'.$slug;
     }
 
     /**

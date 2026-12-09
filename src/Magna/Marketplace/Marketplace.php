@@ -18,6 +18,15 @@ final class Marketplace
     /** Base URL of the marketplace catalog API (v1). */
     public const API_BASE = self::WEB_BASE.'/api/v1';
 
+    /**
+     * Public storefront origin — where people browse and buy products.
+     *
+     * Distinct from WEB_BASE on purpose: the marketplace server is a headless
+     * backend, and every browser-facing product URL lives on the public site.
+     * The storefront serves a product at /store/{vendor}/{package}.
+     */
+    public const STORE_BASE = 'https://magna.jrstudios.dev/store';
+
     /** How long a catalog response is cached, in seconds. */
     public const CACHE_TTL = 3600;
 
