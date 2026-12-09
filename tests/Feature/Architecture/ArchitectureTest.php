@@ -883,7 +883,7 @@ it('lets the pinned big classes only shrink', function (): void {
         'Admin/Pages/PluginsPage.php' => 707,
         'Licensing/LicenseClient.php' => 579,
         'Blocks/Livewire/BlockEditor.php' => 586,
-        'Plugins/PluginManager.php' => 517,
+        'Plugins/PluginManager.php' => 514,
         // Update-driving and plugin-resolution logic moved into
         // Admin/Concerns traits; the page is presentation again.
         'Admin/Pages/SystemInfoPage.php' => 290,

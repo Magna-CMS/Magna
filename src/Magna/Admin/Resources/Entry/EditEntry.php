@@ -7,22 +7,26 @@ namespace Magna\Admin\Resources\Entry;
 use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
 use Filament\Forms\Components\DateTimePicker;
+use Filament\Forms\Components\Hidden;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\Url;
 use Magna\Admin\Resources\EntryResource;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
 use Magna\Content\EntryStatus;
+use Magna\Content\FieldTypes\JsonField;
 use Magna\Content\Models\Revision;
 
 class EditEntry extends EditRecord
 {
     protected static string $resource = EntryResource::class;
 
+    #[Locked]
     #[Url(as: 'type')]
     public string $type = '';
 
@@ -51,6 +55,20 @@ class EditEntry extends EditRecord
             $data,
             $actorId !== null ? (string) $actorId : null,
         );
+    }
+
+    /**
+     * A JSON box judges "untouched" against what it was loaded with. After a
+     * Save that leaves this form open, that is what was just written, or the
+     * next edit here would read as a clash with this tab's own Save.
+     */
+    protected function afterSave(): void
+    {
+        foreach ($this->form->getFlatFields(withHidden: true) as $field) {
+            if ($field instanceof Hidden && str_starts_with($field->getName(), JsonField::BASELINE_PREFIX)) {
+                $field->callAfterStateHydrated();
+            }
+        }
     }
 
     /**
@@ -93,7 +111,8 @@ class EditEntry extends EditRecord
                     app(EntryManager::class)->publish($this->entry());
                     $this->fillForm();
                 })
-                ->visible(fn (): bool => $record->status !== EntryStatus::Published),
+                ->visible(fn (): bool => $record->status !== EntryStatus::Published
+                    && EntryResource::canPublish($record)),
 
             // Schedule publishing
             Action::make('schedule')
@@ -112,7 +131,8 @@ class EditEntry extends EditRecord
                     $publishAt = Carbon::parse($data['publish_at']);
                     app(EntryManager::class)->publish($this->entry(), $publishAt);
                     $this->fillForm();
-                }),
+                })
+                ->visible(fn (): bool => EntryResource::canPublish($record)),
 
             // Unpublish
             Action::make('unpublish')
@@ -124,7 +144,8 @@ class EditEntry extends EditRecord
                     app(EntryManager::class)->unpublish($this->entry());
                     $this->fillForm();
                 })
-                ->visible(fn (): bool => $record->status === EntryStatus::Published),
+                ->visible(fn (): bool => $record->status === EntryStatus::Published
+                    && EntryResource::canPublish($record)),
 
             // View revisions
             Action::make('revisions')
@@ -142,7 +163,8 @@ class EditEntry extends EditRecord
                 ->action(function (): void {
                     $actorId = auth()->id();
                     app(EntryManager::class)->delete($this->entry(), $actorId !== null ? (string) $actorId : null);
-                }),
+                })
+                ->successRedirectUrl(fn (): string => $this->getRedirectUrl()),
         ];
     }
 
