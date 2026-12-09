@@ -31,6 +31,7 @@ use Magna\Support\ConfigDefaults;
 use Magna\Support\DebugWindow;
 use Magna\Support\OctaneWarmList;
 use Magna\Support\StaleClassMap;
+use Magna\Support\ViewPaths;
 use Magna\Updater\UpdaterServiceProvider;
 use Magna\Webhooks\WebhookServiceProvider;
 
@@ -62,6 +63,10 @@ class MagnaServiceProvider extends ServiceProvider
         // cost a site its authorization — see OctaneWarmList for the whole
         // story. Before anything warms, which happens on the bootstrapped app.
         OctaneWarmList::ensureDefaults($this->app->make('config'));
+
+        // A release ships no resources/views, and `view:cache` (so `optimize`)
+        // dies on a view path that does not exist. See ViewPaths.
+        ViewPaths::dropMissing($this->app->make('config'));
 
         // Right after, and before anything can ask class_exists() of a name a
         // release deleted: Filament's discovery, plugin boot, cached panel
