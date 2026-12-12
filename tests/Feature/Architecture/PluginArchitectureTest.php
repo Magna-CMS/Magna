@@ -224,6 +224,8 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
         'magna/marketplace' => 0,
         'magna/pages' => 0,
         'magna/plugin-manager' => 3,
+        // Probed 2026-12-12 at adoption; level 5 reports 4 view-string errors.
+        'magna/seo' => 4,
         // Probed 2026-12-09 at adoption: passes the maximum level.
         'magna/storefront' => 10,
         'roya/dms' => 9,
