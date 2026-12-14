@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -165,6 +166,51 @@ it('names a stale listing when the approved version is no longer published', fun
         ->and($message)->toContain('dev-main, v1.1.1')
         // Composer's own output still follows, for whoever needs the detail.
         ->and($message)->toContain('exact version match');
+});
+
+// A licence-delivered plugin that reached the Composer lane anyway — an older
+// hub without the delivery fields, or a mislabelled listing. Composer's
+// "could not be found in any version" is accurate and useless; the message
+// has to say what the plugin actually is.
+it('maps "could not be found in any version" to a licence-delivery hint', function (): void {
+    fakeMarket([['package' => 'acme/defence', 'name' => 'Acme Defence', 'version' => '1.0.0', 'compat' => '^1.0']]);
+
+    $runner = fakeRunner();
+    $runner->exitCode = 1;
+    $runner->output = 'Problem 1'."\n"
+        .'  - Root composer.json requires acme/defence, it could not be found in any version, there may be a typo in the package name.';
+
+    expect(app(PluginInstaller::class)->install('acme/defence'))->toBe(InstallState::Failed);
+
+    $message = (string) (Cache::get('magna.marketplace.install.acme/defence')['message'] ?? '');
+
+    expect($message)->toContain('delivered by licence')
+        ->and($message)->toContain('Magna Account')
+        // The resolver log is the thing being replaced, not decorated.
+        ->and($message)->not->toContain('Root composer.json');
+});
+
+it('reports the exception when a fresh install fails to enable', function (): void {
+    // The toast's one line used to be all that survived of the stack trace —
+    // a production enable failure cost a blind debugging session that way.
+    skipWithoutDevPlugin('magna-cms/docs');
+    Exceptions::fake();
+
+    $version = devPluginVersion('magna-cms/docs');
+    fakeMarket([['package' => 'magna-cms/docs', 'name' => 'Magna Docs', 'version' => $version, 'compat' => '^1.0']]);
+    fakeRunner();
+
+    // A real manager, except enable() blows up: a partial mock would skip
+    // the constructor and die inside discover() instead.
+    $discovered = app(PluginManager::class)->discover();
+    $manager = Mockery::mock(PluginManager::class);
+    $manager->shouldReceive('discover')->andReturn($discovered);
+    $manager->shouldReceive('enable')->andThrow(new RuntimeException('enable exploded'));
+    app()->instance(PluginManager::class, $manager);
+
+    expect(app(PluginInstaller::class)->install('magna-cms/docs'))->toBe(InstallState::Failed);
+
+    Exceptions::assertReported(fn (RuntimeException $e): bool => $e->getMessage() === 'enable exploded');
 });
 
 // ── Updating ──────────────────────────────────────────────────────────────────
