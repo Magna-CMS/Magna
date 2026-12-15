@@ -951,6 +951,14 @@ Options -Indexes
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
+    # Let an ACME client prove this domain. Hosting panels write the challenge
+    # file to .well-known/acme-challenge/ in the document root, which is this
+    # folder; forwarded into public/ it is never found, so validation answers
+    # 404 and the certificate stops renewing. Only a file that exists and is
+    # named like an ACME token is served. Anything else meets the rules below.
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^\.well-known/acme-challenge/[A-Za-z0-9_-]+$ - [L]
+
     # Block direct access to sensitive top-level paths.
     RewriteRule ^(\.env|\.git|composer\.(json|lock)|artisan) - [F,L]
     RewriteRule ^(app|bootstrap|config|database|lang|resources|routes|schemas|src|tests|vendor)(/|$) - [F,L]
@@ -993,6 +1001,20 @@ function root_web_config(): string
     <system.webServer>
         <rewrite>
             <rules>
+                <!--
+                    The challenge file a certificate client writes to the document
+                    root, which is this folder and not public/. IIS also needs a MIME
+                    type for a file with no extension: Windows ACME clients put a
+                    web.config beside the file for that, so none is declared here,
+                    where a second declaration would break theirs.
+                -->
+                <rule name="Serve ACME challenges" stopProcessing="true">
+                    <match url="^\.well-known/acme-challenge/[A-Za-z0-9_-]+$" />
+                    <conditions>
+                        <add input="{REQUEST_FILENAME}" matchType="IsFile" />
+                    </conditions>
+                    <action type="None" />
+                </rule>
                 <rule name="Deny app internals" stopProcessing="true">
                     <match url="^(app|bootstrap|config|database|lang|resources|routes|schemas|src|tests|vendor|\.env|\.git)(/|$)" />
                     <action type="CustomResponse" statusCode="403" statusReason="Forbidden" statusDescription="Forbidden" />
