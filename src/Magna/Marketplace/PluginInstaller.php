@@ -49,6 +49,7 @@ class PluginInstaller
         private readonly InstalledVersionRecorder $versions = new InstalledVersionRecorder,
         private readonly AdminAssetPublisher $assets = new AdminAssetPublisher,
         private readonly RenderedOutputRefresher $rendered = new RenderedOutputRefresher,
+        private readonly PathInstallDetector $pathInstalls = new PathInstallDetector,
     ) {}
 
     public function install(string $package): InstallState
@@ -73,6 +74,14 @@ class PluginInstaller
     {
         $this->runningUpdate = $update;
         $this->setProgress($package, InstallState::Running, 'Starting…');
+
+        // A plugin installed from a local folder cannot be moved to a release
+        // by Composer — the folder's repository outranks every other. Say so
+        // before running anything; the panel normally catches this earlier,
+        // this covers a job queued some other way.
+        if ($update && $this->pathInstalls->isPathInstalled($package)) {
+            return $this->fail($package, PathInstallDetector::noticeBody($package));
+        }
 
         if (! $this->composer->isAvailable()) {
             return $this->fail($package, 'Composer is not available on this server, so plugins cannot be installed automatically.');
@@ -119,11 +128,12 @@ class PluginInstaller
             $this->setProgress($package, InstallState::Running, 'Downloading…');
             $required = $this->changeTree(['require', $package.':'.$listing->version]);
             if (! $required->successful()) {
+                $failure = ComposerFailureSummary::from($required->output, $update);
+
                 return $this->fail(
                     $package,
-                    "Composer could not install the plugin.\n"
-                    .$this->explainStaleListing($package, $listing->version, $required->output)
-                    .$required->output,
+                    $failure->summary($this->explainStaleListing($package, $listing->version, $required->output)),
+                    $failure->details,
                 );
             }
 
@@ -351,7 +361,7 @@ class PluginInstaller
     /**
      * Current install progress for a package.
      *
-     * @return array{state: string|null, message: string, waiting_seconds: int, kind: string}
+     * @return array{state: string|null, message: string, details: string|null, waiting_seconds: int, kind: string}
      */
     public static function progress(string $package): array
     {
@@ -370,7 +380,7 @@ class PluginInstaller
     }
 
     /**
-     * A plain sentence in front of Composer's resolver output when the failure
+     * A plain sentence, offered in place of Composer's resolver line, when the failure
      * is that the marketplace pinned a version the package no longer publishes.
      *
      * magna-cms/docs was approved at v1.1.0, the tag was later replaced by
@@ -381,10 +391,10 @@ class PluginInstaller
      * a broken installer rather than a stale listing. Read out of Composer's own
      * output: no extra network call in a path that has already failed.
      */
-    private function explainStaleListing(string $package, string $version, string $output): string
+    private function explainStaleListing(string $package, string $version, string $output): ?string
     {
         if (! str_contains($output, 'exact version match') || ! str_contains($output, 'does not match the constraint')) {
-            return '';
+            return null;
         }
 
         $found = preg_match('/found\s+'.preg_quote($package, '/').'\[([^\]]+)\]/', $output, $m) === 1
@@ -392,13 +402,13 @@ class PluginInstaller
             : '';
 
         return "The marketplace lists {$version}, which {$package} no longer publishes.{$found}"
-            ." Ask the developer to submit the current release — the listing cannot install until it names a published version.\n\n";
+            .' Ask the developer to submit the current release — the listing cannot install until it names a published version.';
     }
 
-    private function fail(string $package, string $message): InstallState
+    private function fail(string $package, string $message, ?string $details = null): InstallState
     {
         InstallProgress::clearPending($package);
-        $this->setProgress($package, InstallState::Failed, $message);
+        $this->setProgress($package, InstallState::Failed, $message, $details);
 
         $this->tellAdmins(
             "Couldn't ".($this->runningUpdate ? 'update' : 'install')." {$package}",
@@ -409,8 +419,8 @@ class PluginInstaller
         return InstallState::Failed;
     }
 
-    private function setProgress(string $package, InstallState $state, string $message): void
+    private function setProgress(string $package, InstallState $state, string $message, ?string $details = null): void
     {
-        InstallProgress::set($package, $state, $message);
+        InstallProgress::set($package, $state, $message, $details);
     }
 }

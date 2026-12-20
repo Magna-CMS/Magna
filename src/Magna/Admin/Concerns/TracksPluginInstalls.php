@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Magna\Admin\Concerns;
 
 use Filament\Notifications\Notification;
+use Magna\Marketplace\ComposerFailureSummary;
 use Magna\Marketplace\InstallProgress;
 use Magna\Marketplace\InstallState;
 use Magna\Marketplace\PluginInstaller;
@@ -38,7 +39,7 @@ trait TracksPluginInstalls
         }
     }
 
-    /** @return array<string, array{state: string|null, message: string, waiting_seconds: int, kind: string}> */
+    /** @return array<string, array{state: string|null, message: string, details: string|null, waiting_seconds: int, kind: string}> */
     protected function installProgress(): array
     {
         $progress = [];
@@ -83,7 +84,7 @@ trait TracksPluginInstalls
             } elseif ($progress['state'] === InstallState::Failed->value) {
                 Notification::make()
                     ->title("Couldn't ".($isUpdate ? 'update' : 'install')." {$package}")
-                    ->body($progress['message'])
+                    ->body(ComposerFailureSummary::notificationBody($progress['message'], $progress['details']))
                     ->danger()
                     ->send();
                 InstallProgress::acknowledge($package);

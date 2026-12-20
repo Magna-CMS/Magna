@@ -14,6 +14,7 @@ use Magna\Marketplace\ComposerResult;
 use Magna\Marketplace\ComposerRunner;
 use Magna\Marketplace\InstallState;
 use Magna\Marketplace\Marketplace;
+use Magna\Marketplace\PathInstallDetector;
 use Magna\Marketplace\PluginInstaller;
 use Magna\Plugins\PluginDiscovery;
 use Magna\Plugins\PluginInfo;
@@ -40,6 +41,11 @@ function fakeMarket(array $catalog): void
 
 beforeEach(function (): void {
     Cache::flush();
+
+    // These tests update real dev plugins, which on a development host ARE
+    // path-installed in the host's composer.json. Pin the answer so what is
+    // under test does not depend on how the machine running it is wired.
+    app()->instance(PathInstallDetector::class, new PathInstallDetector(sys_get_temp_dir().'/magna-no-such-site', fn (string $package): ?string => null));
 });
 
 it('installs and enables an approved plugin', function (): void {
@@ -96,8 +102,12 @@ it('fails cleanly when composer cannot install', function (): void {
 
     $state = app(PluginInstaller::class)->install('acme/thing');
 
+    $progress = PluginInstaller::progress('acme/thing');
+
     expect($state)->toBe(InstallState::Failed)
-        ->and(PluginInstaller::progress('acme/thing')['message'])->toContain('Composer');
+        ->and($progress['message'])->toStartWith('The plugin could not be installed; nothing was changed.')
+        ->and($progress['message'])->toContain('Could not resolve dependencies.')
+        ->and($progress['details'])->toBe('Could not resolve dependencies.');
 });
 
 it('rolls back when the plugin installs but fails to enable', function (): void {
@@ -159,12 +169,79 @@ it('names a stale listing when the approved version is no longer published', fun
 
     expect(app(PluginInstaller::class)->install('acme/forum'))->toBe(InstallState::Failed);
 
-    $message = (string) (Cache::get('magna.marketplace.install.acme/forum')['message'] ?? '');
+    $progress = PluginInstaller::progress('acme/forum');
 
-    expect($message)->toContain('The marketplace lists v1.1.0, which acme/forum no longer publishes.')
-        ->and($message)->toContain('dev-main, v1.1.1')
-        // Composer's own output still follows, for whoever needs the detail.
-        ->and($message)->toContain('exact version match');
+    expect($progress['message'])->toContain('The marketplace lists v1.1.0, which acme/forum no longer publishes.')
+        ->and($progress['message'])->toContain('dev-main, v1.1.1')
+        // Composer's own output is kept for whoever needs the detail, folded
+        // away from the sentence rather than printed after it.
+        ->and($progress['message'])->not->toContain('exact version match')
+        ->and($progress['details'])->toContain('exact version match');
+});
+
+// A failed Composer run used to be shown whole: PHP deprecation notices from
+// Composer's own phar first, the one useful line somewhere in the middle.
+it('leads a failed update with one sentence and keeps the log, minus runtime notices, as details', function (): void {
+    fakeMarket([['package' => 'acme/forum', 'name' => 'Acme Forum', 'version' => '1.2.0', 'compat' => '^1.0']]);
+
+    $runner = fakeRunner();
+    $runner->exitCode = 2;
+    $runner->output = "PHP Deprecated:  Return type of Foo::bar() in phar:///composer.phar/src/x.php on line 3\n"
+        ."Updating dependencies\n\n  Problem 1\n    - acme/forum[dev-main] has higher repository priority than packagist.org.";
+
+    expect(app(PluginInstaller::class)->update('acme/forum'))->toBe(InstallState::Failed);
+
+    $progress = PluginInstaller::progress('acme/forum');
+
+    expect($progress['message'])->toBe("The update could not be installed; nothing was changed.\n\nacme/forum[dev-main] has higher repository priority than packagist.org.")
+        ->and($progress['details'])->not->toContain('Deprecated')
+        ->and($progress['details'])->toContain('Updating dependencies');
+});
+
+// ── A plugin installed from a local folder ───────────────────────────────────
+//
+// Update now on magna-cms/blog at dev-main always died in Composer with "has
+// higher repository priority … that repository is canonical". The panel now
+// says so before Composer is asked, and asks nothing.
+
+function pathInstalledSite(string $package): string
+{
+    $site = sys_get_temp_dir().'/magna-path-site-'.bin2hex(random_bytes(5));
+    mkdir($site.'/plugins-dev/acme/forum', 0777, true);
+    file_put_contents($site.'/plugins-dev/acme/forum/composer.json', (string) json_encode(['name' => $package]));
+    file_put_contents($site.'/composer.json', (string) json_encode(['repositories' => [['type' => 'path', 'url' => 'plugins-dev/acme/forum']]]));
+
+    return $site;
+}
+
+it('refuses to update a path-installed plugin and never runs Composer', function (): void {
+    $site = pathInstalledSite('acme/forum');
+    app()->instance(PathInstallDetector::class, new PathInstallDetector($site, fn (string $package): ?string => null));
+
+    fakeMarket([['package' => 'acme/forum', 'name' => 'Acme Forum', 'version' => '1.2.0', 'compat' => '^1.0']]);
+    $runner = fakeRunner();
+
+    try {
+        $state = app(PluginInstaller::class)->update('acme/forum');
+
+        expect($state)->toBe(InstallState::Failed)
+            ->and($runner->commands)->toBe([])
+            ->and(PluginInstaller::progress('acme/forum')['message'])->toBe(PathInstallDetector::noticeBody('acme/forum'))
+            // Nothing was started, so nothing is left holding the install lock.
+            ->and(Cache::lock('magna.marketplace.install.lock', 1)->get())->toBeTrue();
+    } finally {
+        File::deleteDirectory($site);
+    }
+});
+
+it('still installs a plugin the path check does not recognise', function (): void {
+    fakeMarket([['package' => 'acme/forum', 'name' => 'Acme Forum', 'version' => '1.2.0', 'compat' => '^1.0']]);
+    $runner = fakeRunner();
+
+    app(PluginInstaller::class)->update('acme/forum');
+
+    // Reached Composer: the pre-check let it through.
+    expect($runner->commands)->toContain(['require', 'acme/forum:1.2.0']);
 });
 
 // ── Updating ──────────────────────────────────────────────────────────────────
