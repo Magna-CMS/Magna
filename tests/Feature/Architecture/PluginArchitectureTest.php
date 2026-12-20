@@ -213,6 +213,8 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
     // (2026-09-26) — docs and marketplace both sit at 0 today, with level 1
     // reporting 9 and 10 errors respectively: the next rungs to earn.
     $levelFloors = [
+        // Probed 2026-12-20 at adoption: written to level 9 from the start.
+        'jrstudios/findmyca' => 9,
         // Probed 2026-10-19 at adoption; level 9 reports 110 errors.
         'magna/blog' => 8,
         'magna/docs' => 0,
