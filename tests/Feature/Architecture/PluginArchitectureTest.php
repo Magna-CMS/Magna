@@ -215,6 +215,9 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
     $levelFloors = [
         // Probed 2026-12-20 at adoption: written to level 9 from the start.
         'jrstudios/findmyca' => 9,
+        // Probed 2026-12-24 at adoption: both written to level 9 from the start.
+        'magna/crm' => 9,
+        'magna/dms' => 9,
         // Probed 2026-10-19 at adoption; level 9 reports 110 errors.
         'magna/blog' => 8,
         'magna/docs' => 0,
