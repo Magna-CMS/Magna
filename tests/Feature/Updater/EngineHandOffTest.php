@@ -236,7 +236,7 @@ it('completes the update and says so when the root forwarder cannot be written',
 
         expect(app(UpdateResumer::class)->resume()->kind)->toBe(RunOutcome::COMPLETED);
 
-        Log::shouldHaveReceived('warning')->withArgs(fn (string $message): bool => str_contains($message, '.htaccess') && str_contains($message, 'storage|'));
+        Log::shouldHaveReceived('warning')->withArgs(fn (string $message): bool => str_contains($message, '.htaccess') && str_contains($message, 'storage|') && str_contains($message, 'acme-challenge'));
     } finally {
         removeHandOffInstall($paths);
     }
