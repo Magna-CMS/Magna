@@ -47,6 +47,8 @@ class MagnaServiceProvider extends ServiceProvider
 
     public function register(): void
     {
+        require_once __DIR__.'/Themes/helpers.php';
+
         /*
          * First, before anything reads config.
          *
