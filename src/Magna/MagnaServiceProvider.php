@@ -15,6 +15,7 @@ use Magna\Backup\BackupServiceProvider;
 use Magna\Blocks\BlocksServiceProvider;
 use Magna\Content\ContentServiceProvider;
 use Magna\Delivery\DeliveryServiceProvider;
+use Magna\Errors\ErrorPagesServiceProvider;
 use Magna\Frontend\FrontendServiceProvider;
 use Magna\Install\EnvWriter;
 use Magna\Install\InstallServiceProvider;
@@ -80,6 +81,9 @@ class MagnaServiceProvider extends ServiceProvider
             );
         });
 
+        // First of the subsystems: its views must exist before any other
+        // provider can fail on an unreachable database. See the class.
+        $this->app->register(ErrorPagesServiceProvider::class);
         $this->app->register(SettingsServiceProvider::class);
         $this->app->register(PerformanceServiceProvider::class);
         $this->app->register(AuthServiceProvider::class);
