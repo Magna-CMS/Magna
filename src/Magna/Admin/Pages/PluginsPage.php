@@ -174,9 +174,9 @@ class PluginsPage extends Page
         foreach ($names as $name) {
             try {
                 match ($action) {
-                    'activate' => app(PluginManager::class)->enable($name),
-                    'deactivate' => app(PluginManager::class)->disable($name),
-                    'delete' => app(PluginManager::class)->uninstall($name),
+                    'activate' => $this->pluginManager()->enable($name),
+                    'deactivate' => $this->pluginManager()->disable($name),
+                    'delete' => $this->pluginManager()->uninstall($name),
                     default => null,
                 };
             } catch (Throwable) {
@@ -201,7 +201,7 @@ class PluginsPage extends Page
     public function enable(string $name): void
     {
         try {
-            app(PluginManager::class)->enable($name);
+            $this->pluginManager()->enable($name);
             Notification::make()->title('Plugin enabled.')->success()->send();
             $url = static::getUrl();
             $this->replaceUrl($url, 400);
@@ -221,7 +221,7 @@ class PluginsPage extends Page
     public function disable(string $name): void
     {
         try {
-            app(PluginManager::class)->disable($name);
+            $this->pluginManager()->disable($name);
             Notification::make()->title('Plugin disabled.')->success()->send();
             $url = static::getUrl();
             $this->replaceUrl($url, 400);
@@ -291,7 +291,7 @@ class PluginsPage extends Page
             // Nothing to fetch: the newer files are already on disk (a
             // plugins-dev plugin someone replaced). Re-enable syncs the version
             // from the manifest and re-runs any new migrations.
-            app(PluginManager::class)->enable($name);
+            $this->pluginManager()->enable($name);
             Notification::make()->title('Plugin updated.')->success()->send();
             $url = static::getUrl();
             $this->replaceUrl($url, 400);
@@ -504,7 +504,7 @@ class PluginsPage extends Page
             ->color('danger')
             ->action(function (): void {
                 try {
-                    app(PluginManager::class)->uninstall($this->pendingPluginName ?? '', removeFiles: true);
+                    $this->pluginManager()->uninstall($this->pendingPluginName ?? '', removeFiles: true);
                     Notification::make()->title('Plugin uninstalled.')->success()->send();
                     $url = static::getUrl();
                     $this->replaceUrl($url, 400);
@@ -533,7 +533,7 @@ class PluginsPage extends Page
             ->color('danger')
             ->action(function (): void {
                 try {
-                    app(PluginManager::class)->uninstall($this->pendingPluginName ?? '', purge: true, removeFiles: true);
+                    $this->pluginManager()->uninstall($this->pendingPluginName ?? '', purge: true, removeFiles: true);
                     Notification::make()->title('Plugin purged.')->success()->send();
                     $url = static::getUrl();
                     $this->replaceUrl($url, 400);
@@ -673,5 +673,15 @@ class PluginsPage extends Page
         }
 
         return $names;
+    }
+
+    /**
+     * One resolution point for the lifecycle manager — a Livewire page has no
+     * constructor injection for actions, and each inline app() call counts
+     * against the app() ratchet.
+     */
+    private function pluginManager(): PluginManager
+    {
+        return app(PluginManager::class);
     }
 }
