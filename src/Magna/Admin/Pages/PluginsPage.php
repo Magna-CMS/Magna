@@ -11,10 +11,13 @@ use Filament\Pages\Page;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
+use Magna\Admin\Concerns\RoutesCatalogInstalls;
 use Magna\Admin\Concerns\ShowsMarketplaceDetails;
 use Magna\Admin\Concerns\SubmitsPluginFeedback;
 use Magna\Admin\Concerns\TracksPluginInstalls;
 use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
+use Magna\Licensing\Concerns\ClaimsFreeProducts;
+use Magna\Licensing\LicenseClient;
 use Magna\Licensing\LicenseInstaller;
 use Magna\Licensing\LicenseStore;
 use Magna\Marketplace\MarketplaceClient;
@@ -33,6 +36,13 @@ class PluginsPage extends Page
     // Buying a paid plugin: open the order, show the gateway, wait for the
     // webhook. onOrderSettled() below is this page's half of it.
     use ChecksOutWithRazorpay;
+
+    // Install for a claimable (licence-delivered, free) catalog plugin:
+    // claim the zero-cost licence, then install through the signed pipe.
+    use ClaimsFreeProducts;
+
+    // Install clicks routed by delivery channel: licence pipe or Composer.
+    use RoutesCatalogInstalls;
 
     // "See more" on a catalog card: the full store listing in a modal.
     use ShowsMarketplaceDetails;
@@ -347,11 +357,17 @@ class PluginsPage extends Page
             ->modalSubmitActionLabel('Allow & install')
             ->modalCancelActionLabel('Cancel')
             ->color('primary')
-            ->action(function (): void {
+            ->action(function (LicenseClient $licenses, LicenseInstaller $installer, MarketplaceClient $marketplace): void {
                 $package = $this->pendingPluginName ?? '';
                 $this->pendingPluginName = null;
 
                 if ($package === '') {
+                    return;
+                }
+
+                // Licence-delivered rows (claimable, licence-gated, hosted
+                // zip) never reach Composer — see RoutesCatalogInstalls.
+                if ($this->startLicensedInstall($package, $licenses, $installer, $marketplace)) {
                     return;
                 }
 
@@ -399,8 +415,7 @@ class PluginsPage extends Page
 
     private function pendingDisplayName(): string
     {
-        $plugin = collect($this->available)->firstWhere('name', $this->pendingPluginName ?? '');
-        $name = is_array($plugin) ? ($plugin['display_name'] ?? null) : null;
+        $name = $this->availableField($this->pendingPluginName ?? '', 'display_name');
 
         return is_string($name) ? $name : ($this->pendingPluginName ?? '');
     }
@@ -414,6 +429,12 @@ class PluginsPage extends Page
         $verified = is_array($plugin) && ($plugin['verified'] ?? false) === true;
 
         $html = '<p class="text-sm text-gray-600 dark:text-gray-300">This plugin will be downloaded from the marketplace, then enabled on your site.</p>';
+
+        // Licence-delivered: the install claims a zero-cost licence into the
+        // connected Magna Account first, so say so before the click.
+        if (is_array($plugin) && ($plugin['claimable'] ?? false) === true) {
+            $html .= '<p class="mt-2 text-sm text-gray-600 dark:text-gray-300">A free licence is added to your connected Magna Account, which delivers the download.</p>';
+        }
 
         $html .= '<div class="mt-4"><p class="text-sm font-semibold text-gray-900 dark:text-white mb-1.5">Permissions requested</p>';
         if ($permissions !== []) {

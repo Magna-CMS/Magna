@@ -128,6 +128,12 @@ class PluginInstaller
             $this->setProgress($package, InstallState::Running, 'Downloading…');
             $required = $this->changeTree(['require', $package.':'.$listing->version]);
             if (! $required->successful()) {
+                $licenceHint = $this->explainLicensedDelivery($package, $required->output);
+
+                if ($licenceHint !== null) {
+                    return $this->fail($package, $licenceHint);
+                }
+
                 $failure = ComposerFailureSummary::from($required->output, $update);
 
                 return $this->fail(
@@ -146,6 +152,11 @@ class PluginInstaller
             try {
                 $this->plugins->enable($package);
             } catch (Throwable $e) {
+                // The toast's one line is all an admin ever saw of this
+                // failure; the stack trace behind it cost a blind debugging
+                // session in production. Reported like any other failed run.
+                report($e);
+
                 $this->rollBack($package, $previous);
 
                 return $this->fail(
@@ -403,6 +414,30 @@ class PluginInstaller
 
         return "The marketplace lists {$version}, which {$package} no longer publishes.{$found}"
             .' Ask the developer to submit the current release — the listing cannot install until it names a published version.';
+    }
+
+    /**
+     * The whole failure message when Composer cannot see the package at all —
+     * the signature of a licence-delivered plugin that reached the Composer
+     * lane by mistake.
+     *
+     * magna/defence (proprietary, hub-hosted, not on Packagist) listed in the
+     * catalog and its Install button died in "Root composer.json requires
+     * magna/defence, it could not be found in any version" — accurate, and
+     * useless to an admin who has never heard of Composer. Such a plugin is
+     * installed through its licence (the Account Centre / the catalog's own
+     * licensed install), so say that instead of printing the resolver log.
+     * Returns null when the output is any other kind of failure.
+     */
+    private function explainLicensedDelivery(string $package, string $output): ?string
+    {
+        if (! str_contains($output, 'could not be found in any version')) {
+            return null;
+        }
+
+        return "{$package} is not installable from the public package registry — it is delivered by licence."
+            .' Connect your Magna Account and install it from the plugin catalog or the Magna Account page.'
+            .' If it keeps failing, ask the marketplace operator to check the listing\'s delivery channel.';
     }
 
     private function fail(string $package, string $message, ?string $details = null): InstallState
