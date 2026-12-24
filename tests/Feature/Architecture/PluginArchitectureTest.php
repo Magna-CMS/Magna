@@ -215,13 +215,18 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
     $levelFloors = [
         // Probed 2026-10-19 at adoption; level 9 reports 110 errors.
         'magna/blog' => 8,
+        // Adopted at level 9 from the first commit (2026-12-23); ratchet upward only.
+        'magna/crm' => 9,
         // Probed 2026-12-10 at adoption; src/Filament excluded (see pin).
         'magna/defence' => 9,
         // Probed 2026-12-09 at adoption: passes the maximum level.
         'magna/devportal' => 10,
+        // Forked and generalised 2026-12-24; passes level 9 with no baseline.
+        'magna/dms' => 9,
         'magna/docs' => 0,
         'magna/forms' => 8,
         'magna/marketplace' => 0,
+        'magna/message-lite' => 9,
         'magna/pages' => 0,
         'magna/plugin-manager' => 3,
         // Probed 2026-12-12 at adoption; level 5 reports 4 view-string errors.
