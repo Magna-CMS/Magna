@@ -322,15 +322,17 @@ foreach (($composerJson['repositories'] ?? []) as $repo) {
 
 $allPlugins = array_values(array_unique($allPlugins));
 
-// The hub ships the Core Plugin Manager and nothing else: every other plugin
-// is uploaded through it. Bundling more was a false economy — the extra
-// plugins arrived disabled anyway, and a bundled plugin is just a plugin whose
-// first update has to be done by hand.
+// Every profile ships the Core Plugin Manager and nothing else: it is the
+// only way a stock install can sideload a plugin zip without a terminal
+// (found the hard way when magna/defence had to go in through a server file
+// manager). Bundling more was a false economy — the extra plugins arrived
+// disabled anyway, and a bundled plugin is just a plugin whose first update
+// has to be done by hand.
 //
 // This is an allow-list on purpose. $allPlugins above is discovered from the
 // working copy's own path repositories, so a plugin wired in later is stripped
 // by default rather than shipped by omission.
-$bundledPlugins = $hub ? ['magna/plugin-manager'] : [];
+$bundledPlugins = ['magna/plugin-manager'];
 $stripPlugins = array_values(array_diff($allPlugins, $bundledPlugins));
 
 foreach ($stripPlugins as $pkg) {
@@ -370,6 +372,7 @@ if (! $hub) {
         $composerJson,
         static fn (string $url): ?string => path_repo_package_name($root, $url),
         static fn (string $url): ?string => path_repo_public_constraint($root, $url),
+        $bundledPlugins,
     );
 }
 
@@ -377,7 +380,10 @@ if (! $hub) {
 // and the URL stays relative to the deployment root. PLUGIN_SDK_PATH can
 // override the sibling SDK location; everything else resolves relative to $root.
 $sdkOverride = getenv('PLUGIN_SDK_PATH') ?: null;
-foreach ($hub ? ($composerJson['repositories'] ?? []) : [] as $i => $repo) {
+// Whatever path repositories survived the rewrites above ship inside the
+// archive: all of them for a hub, only the bundled plugins for a public
+// release (release_publicise_path_repositories dropped the rest).
+foreach ($composerJson['repositories'] ?? [] as $i => $repo) {
     if (($repo['type'] ?? null) !== 'path' || ! isset($repo['url'])) {
         continue;
     }
