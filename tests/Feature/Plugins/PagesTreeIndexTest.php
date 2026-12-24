@@ -32,7 +32,7 @@ beforeEach(function (): void {
     test()->actingAs($admin);
 });
 
-function treePage(string $title, string $slug, ?string $parentId = null): Entry
+function treeIndexPage(string $title, string $slug, ?string $parentId = null): Entry
 {
     $manager = app(EntryManager::class);
 
@@ -40,9 +40,9 @@ function treePage(string $title, string $slug, ?string $parentId = null): Entry
 }
 
 it('lists pages as a tree, each child after its parent', function (): void {
-    $work = treePage('Work', 'work');
-    treePage('Acme', 'acme', (string) $work->getKey());
-    treePage('About', 'about');
+    $work = treeIndexPage('Work', 'work');
+    treeIndexPage('Acme', 'acme', (string) $work->getKey());
+    treeIndexPage('About', 'about');
 
     Livewire::test(PagesIndexPage::class)
         ->assertSeeInOrder(['About', 'Work', 'Acme'])
@@ -50,8 +50,8 @@ it('lists pages as a tree, each child after its parent', function (): void {
 });
 
 it('nests a dropped page under its target and 301s the old URL', function (): void {
-    $caseStudies = treePage('Case studies', 'case-studies');
-    $acme = treePage('Acme', 'acme');
+    $caseStudies = treeIndexPage('Case studies', 'case-studies');
+    $acme = treeIndexPage('Acme', 'acme');
 
     Livewire::test(PagesIndexPage::class)
         ->call('movePage', (string) $acme->getKey(), (string) $caseStudies->getKey())
@@ -62,8 +62,8 @@ it('nests a dropped page under its target and 301s the old URL', function (): vo
 });
 
 it('moves a page with the Move bar, including back to the top level', function (): void {
-    $parent = treePage('Case studies', 'case-studies');
-    $child = treePage('Acme', 'acme', (string) $parent->getKey());
+    $parent = treeIndexPage('Case studies', 'case-studies');
+    $child = treeIndexPage('Acme', 'acme', (string) $parent->getKey());
 
     Livewire::test(PagesIndexPage::class)
         ->call('startMove', (string) $child->getKey())
@@ -77,9 +77,9 @@ it('moves a page with the Move bar, including back to the top level', function (
 });
 
 it('offers only pages outside the moving subtree as targets', function (): void {
-    $top = treePage('Top', 'top');
-    $middle = treePage('Middle', 'middle', (string) $top->getKey());
-    treePage('Other', 'other');
+    $top = treeIndexPage('Top', 'top');
+    $middle = treeIndexPage('Middle', 'middle', (string) $top->getKey());
+    treeIndexPage('Other', 'other');
 
     Livewire::test(PagesIndexPage::class)
         ->call('startMove', (string) $top->getKey())
@@ -88,8 +88,8 @@ it('offers only pages outside the moving subtree as targets', function (): void 
 });
 
 it('refuses a drop into the page\'s own subtree with a notice', function (): void {
-    $top = treePage('Top', 'top');
-    $child = treePage('Child', 'child', (string) $top->getKey());
+    $top = treeIndexPage('Top', 'top');
+    $child = treeIndexPage('Child', 'child', (string) $top->getKey());
 
     Livewire::test(PagesIndexPage::class)
         ->call('movePage', (string) $top->getKey(), (string) $child->getKey())
@@ -100,8 +100,8 @@ it('refuses a drop into the page\'s own subtree with a notice', function (): voi
 });
 
 it('refuses a move from someone who cannot edit pages', function (): void {
-    $page = treePage('Acme', 'acme');
-    $parent = treePage('Work', 'work');
+    $page = treeIndexPage('Acme', 'acme');
+    $parent = treeIndexPage('Work', 'work');
 
     $role = Role::factory()->create();
     $role->grant('panel.access', 'pages.content');
