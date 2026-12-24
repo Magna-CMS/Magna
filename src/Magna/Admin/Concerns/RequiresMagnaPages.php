@@ -58,7 +58,7 @@ trait RequiresMagnaPages
         return in_array(self::PAGES_PACKAGE, $this->installQueue, true);
     }
 
-    /** @return array<string, array{state: string|null, message: string, waiting_seconds: int, kind: string}> */
+    /** @return array<string, array{state: string|null, message: string, details: string|null, waiting_seconds: int, kind: string}> */
     public function pagesInstallProgress(): array
     {
         return $this->installProgress();

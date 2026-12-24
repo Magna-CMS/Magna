@@ -18,6 +18,7 @@ use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
 use Magna\Licensing\LicenseInstaller;
 use Magna\Licensing\LicenseStore;
 use Magna\Marketplace\MarketplaceClient;
+use Magna\Marketplace\PathInstallDetector;
 use Magna\Marketplace\PluginCatalogView;
 use Magna\Marketplace\PluginInstallStarter;
 use Magna\Plugins\Exceptions\PluginCompatibilityException;
@@ -244,6 +245,22 @@ class PluginsPage extends Page
             // the same pinned `composer require` an install runs, so it goes
             // through the same queue-with-inline-fallback machinery.
             if ($this->marketplaceOffersUpdate($name)) {
+                // A plugin installed from a local folder cannot be moved to a
+                // release by Composer — that folder's repository outranks
+                // every other one, so the pinned require always dies with a
+                // resolver error nobody on the admin side can act on. Say what
+                // is going on and run nothing.
+                if (app(PathInstallDetector::class)->isPathInstalled($name)) {
+                    Notification::make()
+                        ->title(PathInstallDetector::noticeTitle())
+                        ->body(PathInstallDetector::noticeBody($this->installedDisplayName($name)))
+                        ->warning()
+                        ->persistent()
+                        ->send();
+
+                    return;
+                }
+
                 if (! app(PluginInstallStarter::class)->start($name, update: true)) {
                     Notification::make()
                         ->title("Can't update that")
@@ -370,6 +387,14 @@ class PluginsPage extends Page
     protected function trialNeedsAccountBecause(): ?string
     {
         return 'A trial is issued to your Magna Account, so connect one first.';
+    }
+
+    private function installedDisplayName(string $name): string
+    {
+        $plugin = collect($this->installed)->firstWhere('name', $name);
+        $display = is_array($plugin) ? ($plugin['display_name'] ?? null) : null;
+
+        return is_string($display) && $display !== '' ? $display : $name;
     }
 
     private function pendingDisplayName(): string
