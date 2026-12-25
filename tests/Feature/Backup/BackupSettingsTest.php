@@ -12,7 +12,7 @@ beforeEach(function (): void {
 
 it('does not collide when disks are different local roots', function (): void {
     $backup = new BackupSettings;
-    $backup->disk = 'public';
+    $backup->disk = 'server';
 
     $storage = new StorageSettings;
     $storage->disk = 'local';
@@ -75,7 +75,7 @@ it('does not collide when disks are unrelated families (local vs s3)', function 
 
 it('secondary does not collide with media disk when unset', function (): void {
     $backup = new BackupSettings;
-    $backup->disk = 'public';
+    $backup->disk = 'server';
 
     $storage = new StorageSettings;
     $storage->disk = 'local';
@@ -85,7 +85,7 @@ it('secondary does not collide with media disk when unset', function (): void {
 
 it('secondary collides with media disk when it matches', function (): void {
     $backup = new BackupSettings;
-    $backup->disk = 'public';
+    $backup->disk = 'server';
     $backup->secondary_disk = 'local';
 
     $storage = new StorageSettings;
@@ -116,17 +116,18 @@ it('secondary collides with primary when they resolve to the same destination', 
 it('secondary does not collide with primary when genuinely different', function (): void {
     $backup = new BackupSettings;
     $backup->disk = 'local';
-    $backup->secondary_disk = 'public';
+    $backup->secondary_disk = 'server';
 
     expect($backup->secondaryCollidesWithPrimary())->toBeFalse();
 });
 
 // ── Stage 7: encryption requirement ─────────────────────────────────────────
 
-it('does not require encryption for local/public destinations', function (): void {
+it('does not require encryption for a config-only backup to on-server destinations', function (): void {
     $backup = new BackupSettings;
     $backup->disk = 'local';
-    $backup->secondary_disk = 'public';
+    $backup->secondary_disk = 'server';
+    $backup->include_files = false;
 
     expect($backup->requiresEncryption())->toBeFalse()
         ->and($backup->encryptionMisconfigured())->toBeFalse();
@@ -150,4 +151,31 @@ it('requires encryption when only the secondary is bucket-based', function (): v
 
     expect($backup->requiresEncryption())->toBeTrue()
         ->and($backup->encryptionMisconfigured())->toBeTrue();
+});
+
+it('requires encryption whenever the archive includes files, because that sweeps in the environment file', function (): void {
+    $backup = new BackupSettings;
+    $backup->disk = 'server';
+    $backup->include_files = true;
+    $backup->encryption_password = null;
+
+    expect($backup->requiresEncryption())->toBeTrue()
+        ->and($backup->encryptionMisconfigured())->toBeTrue();
+
+    $backup->encryption_password = 'correct-horse-battery-staple';
+
+    expect($backup->encryptionMisconfigured())->toBeFalse();
+});
+
+it('flags the public disk as a destination on either side', function (): void {
+    $backup = new BackupSettings;
+    $backup->disk = 'server';
+    expect($backup->usesPublicDisk())->toBeFalse();
+
+    $backup->disk = 'public';
+    expect($backup->usesPublicDisk())->toBeTrue();
+
+    $backup->disk = 'server';
+    $backup->secondary_disk = 'public';
+    expect($backup->usesPublicDisk())->toBeTrue();
 });

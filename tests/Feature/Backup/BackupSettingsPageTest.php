@@ -59,7 +59,7 @@ it('saves backup settings when the destination differs from the media disk', fun
     Livewire::test(BackupSettingsPage::class)
         ->fillForm([
             'enabled' => true,
-            'disk' => 'public',
+            'disk' => 'server',
             'frequency' => 'daily',
             'run_at' => '03:30',
             'retention_count' => 14,
@@ -74,7 +74,7 @@ it('saves backup settings when the destination differs from the media disk', fun
 
     $settings = BackupSettings::get();
     expect($settings->enabled)->toBeTrue()
-        ->and($settings->disk)->toBe('public')
+        ->and($settings->disk)->toBe('server')
         ->and($settings->run_at)->toBe('03:30')
         ->and($settings->retention_count)->toBe(14)
         ->and($settings->retention_days)->toBe(60)
@@ -86,13 +86,13 @@ it('records a settings.changed audit entry for the backup group on save', functi
     $this->actingAs(backupManagerSuperAdmin());
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public'])
+        ->fillForm(['disk' => 'server', 'include_files' => false])
         ->call('save');
 
     $log = AuditLog::query()->where('action', 'settings.changed')->latest('created_at')->first();
 
     expect($log)->not->toBeNull()
-        ->and($log->after['disk'] ?? null)->toBe('public');
+        ->and($log->after['disk'] ?? null)->toBe('server');
 });
 
 // ── The Decision #1 guardrail: destination must not collide with media disk ──
@@ -209,11 +209,11 @@ it('allows saving local/public destinations without an encryption password', fun
     $this->actingAs(backupManagerSuperAdmin());
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public'])
+        ->fillForm(['disk' => 'server', 'include_files' => false])
         ->call('save')
         ->assertHasNoErrors();
 
-    expect(BackupSettings::get()->disk)->toBe('public');
+    expect(BackupSettings::get()->disk)->toBe('server');
 });
 
 // ── Stage 7: secondary destination ──────────────────────────────────────────
@@ -223,7 +223,7 @@ it('rejects saving when the secondary destination collides with the media disk',
 
     // StorageSettings default disk is 'local'.
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public', 'secondary_disk' => 'local'])
+        ->fillForm(['disk' => 'server', 'include_files' => false, 'secondary_disk' => 'local'])
         ->call('save');
 
     expect(DB::table('settings')->where('group', 'backup')->where('key', 'secondary_disk')->exists())->toBeFalse();
@@ -233,7 +233,7 @@ it('rejects saving when the secondary destination equals the primary', function 
     $this->actingAs(backupManagerSuperAdmin());
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public', 'secondary_disk' => 'public'])
+        ->fillForm(['disk' => 'server', 'include_files' => false, 'secondary_disk' => 'server'])
         ->call('save');
 
     expect(DB::table('settings')->where('group', 'backup')->where('key', 'secondary_disk')->exists())->toBeFalse();
@@ -244,7 +244,7 @@ it('saves a genuinely independent secondary destination', function (): void {
 
     Livewire::test(BackupSettingsPage::class)
         ->fillForm([
-            'disk' => 'public',
+            'disk' => 'server',
             'secondary_disk' => 's3',
             'secondary_s3_bucket' => 'magna-offsite',
             'secondary_s3_region' => 'us-east-1',
@@ -263,7 +263,7 @@ it('encrypts the secondary S3 secret at rest', function (): void {
 
     Livewire::test(BackupSettingsPage::class)
         ->fillForm([
-            'disk' => 'public',
+            'disk' => 'server',
             'secondary_disk' => 's3',
             'secondary_s3_bucket' => 'magna-offsite',
             'secondary_s3_secret' => 'super-secret-offsite-key',
@@ -284,14 +284,14 @@ it('saves the size warning threshold, or clears it when left blank', function ()
     $this->actingAs(backupManagerSuperAdmin());
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public', 'size_warning_mb' => 500])
+        ->fillForm(['disk' => 'server', 'include_files' => false, 'size_warning_mb' => 500])
         ->call('save')
         ->assertHasNoErrors();
 
     expect(BackupSettings::get()->size_warning_mb)->toBe(500);
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public', 'size_warning_mb' => null])
+        ->fillForm(['disk' => 'server', 'include_files' => false, 'size_warning_mb' => null])
         ->call('save');
 
     expect(BackupSettings::get()->size_warning_mb)->toBeNull();
@@ -303,7 +303,7 @@ it('rejects a malformed entry in notify_emails', function (): void {
     $this->actingAs(backupManagerSuperAdmin());
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public', 'notify_emails' => ['not-an-email']])
+        ->fillForm(['disk' => 'server', 'include_files' => false, 'notify_emails' => ['not-an-email']])
         ->call('save')
         ->assertHasErrors(['data.notify_emails.0' => 'email']);
 
@@ -314,9 +314,30 @@ it('accepts a well-formed notify_emails list', function (): void {
     $this->actingAs(backupManagerSuperAdmin());
 
     Livewire::test(BackupSettingsPage::class)
-        ->fillForm(['disk' => 'public', 'notify_emails' => ['ops@example.com', 'alerts@example.com']])
+        ->fillForm(['disk' => 'server', 'include_files' => false, 'notify_emails' => ['ops@example.com', 'alerts@example.com']])
         ->call('save')
         ->assertHasNoErrors();
 
     expect(BackupSettings::get()->notify_emails)->toBe(['ops@example.com', 'alerts@example.com']);
+});
+
+it('no longer offers the web-accessible public disk as a destination', function (): void {
+    $this->actingAs(backupManagerSuperAdmin());
+
+    Livewire::test(BackupSettingsPage::class)
+        ->fillForm(['disk' => 'public', 'include_files' => false])
+        ->call('save')
+        ->assertHasErrors(['data.disk']);
+
+    expect(BackupSettings::get()->disk)->not->toBe('public');
+});
+
+it('refuses to save a files backup that has no encryption password', function (): void {
+    $this->actingAs(backupManagerSuperAdmin());
+
+    Livewire::test(BackupSettingsPage::class)
+        ->fillForm(['disk' => 'server', 'include_files' => true, 'encryption_password' => null])
+        ->call('save');
+
+    expect(DB::table('settings')->where('group', 'backup')->where('key', 'include_files')->exists())->toBeFalse();
 });

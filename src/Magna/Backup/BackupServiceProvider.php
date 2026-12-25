@@ -7,6 +7,7 @@ namespace Magna\Backup;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
+use Magna\Auth\Http\Middleware\EnsureTwoFactorEnrolled;
 use Magna\Auth\PermissionRegistry;
 use Magna\Backup\Console\BackupPruneCommand;
 use Magna\Backup\Console\BackupRunCommand;
@@ -61,7 +62,7 @@ class BackupServiceProvider extends ServiceProvider
         // A backup archive can contain a full database dump — unlike
         // MediaServeController's signed-URL-only route, this requires the
         // real backup.manage permission, not just an unguessable link.
-        Route::middleware(['web', 'auth', 'can:backup.manage'])
+        Route::middleware(['web', 'auth', EnsureTwoFactorEnrolled::class, 'can:backup.manage', 'throttle:10,1'])
             ->get('/_backups/{backupRun}/download', BackupDownloadController::class)
             ->name('magna.backup.download');
     }
