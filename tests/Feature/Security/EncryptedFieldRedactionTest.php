@@ -209,3 +209,25 @@ it('omits the encrypted field entirely from the delivery payload', function (): 
     expect($response->json('data'))->not->toHaveKey('api_key')
         ->and($response->getContent())->not->toContain(REDACTION_SECRET);
 });
+
+it('redacts the secret in the management revisions listing', function (): void {
+    redactionRegisterType();
+    $mgmt = redactionManagementToken();
+    $headers = ['Authorization' => 'Bearer '.$mgmt];
+
+    $id = $this->postJson('/api/v1/manage/entries/integration', [
+        'title' => 'Stripe', 'api_key' => REDACTION_SECRET,
+    ], $headers)->assertStatus(201)->json('data.id');
+
+    $this->postJson("/api/v1/manage/entries/integration/{$id}/publish", [], $headers)->assertOk();
+    $this->putJson("/api/v1/manage/entries/integration/{$id}", ['title' => 'Stripe 2'], $headers)->assertOk();
+
+    $response = $this->getJson("/api/v1/manage/entries/integration/{$id}/revisions", $headers)->assertOk();
+
+    expect($response->json('data'))->not->toBeEmpty()
+        ->and($response->getContent())->not->toContain(REDACTION_SECRET);
+
+    foreach ($response->json('data') as $revision) {
+        expect($revision['payload']['api_key'])->toBe(EncryptedFieldRedactor::PLACEHOLDER);
+    }
+});
