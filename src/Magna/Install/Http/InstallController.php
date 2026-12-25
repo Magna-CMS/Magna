@@ -10,6 +10,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Schema;
+use Magna\Auth\PasswordRules;
 use Magna\Auth\Role;
 use Magna\Install\ConfigCache;
 use Magna\Install\DatabaseInstaller;
@@ -31,16 +32,41 @@ class InstallController extends Controller
 
     public function requirements(Request $request): View
     {
-        // Generate the install token on first visit (idempotent — returns existing if already generated).
-        $installToken = Installer::generateInstallToken();
+        // Generate the install token on first visit (idempotent). It is never
+        // rendered: only someone who can read the file proves access.
+        Installer::generateInstallToken();
         $checks = $this->requirements->check($request);
 
         return view('magna-install::requirements', [
             'step' => 1,
             'checks' => $checks,
             'canContinue' => $this->requirements->requiredPass($checks),
-            'installToken' => $installToken,
+            'tokenPath' => 'storage/app/magna-install-token',
         ]);
+    }
+
+    /**
+     * Step 1 to 2: the visitor proves filesystem access by typing the token
+     * out of storage/app/magna-install-token. This prevents drive-by visitors
+     * from proceeding past the requirements page.
+     */
+    public function verify(Request $request): RedirectResponse
+    {
+        if (! $this->requirements->requiredPass($this->requirements->check($request))) {
+            return redirect('/install');
+        }
+
+        $token = $request->string('install_token')->value();
+        $storedToken = Installer::getInstallToken();
+
+        if ($storedToken === null || ! hash_equals($storedToken, $token)) {
+            return redirect('/install')->withErrors(['token' => 'Invalid install token. Copy it from the token file named on this page.']);
+        }
+
+        // Mark the session so subsequent steps don't re-check the token.
+        $request->session()->put('magna_install_verified', true);
+
+        return redirect('/install/site');
     }
 
     public function site(Request $request): View|RedirectResponse
@@ -49,17 +75,9 @@ class InstallController extends Controller
             return redirect('/install');
         }
 
-        // Validate the install token passed from the requirements page link.
-        // This prevents drive-by visitors from proceeding past step 1.
-        $token = $request->string('install_token')->value();
-        $storedToken = Installer::getInstallToken();
-
-        if ($storedToken === null || ! hash_equals($storedToken, $token)) {
-            return redirect('/install')->withErrors(['token' => 'Invalid install token. Use the Continue button on the requirements page.']);
+        if (! $request->session()->get('magna_install_verified')) {
+            return redirect('/install');
         }
-
-        // Mark the session so subsequent steps don't re-check the token.
-        $request->session()->put('magna_install_verified', true);
 
         return view('magna-install::site', [
             'step' => 2,
@@ -153,7 +171,7 @@ class InstallController extends Controller
         $request->validate([
             'name' => ['required', 'string', 'max:100'],
             'email' => ['required', 'email', 'max:255'],
-            'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'password' => ['required', 'string', 'confirmed', PasswordRules::defaults()],
         ]);
 
         $user = User::query()->create([

@@ -2,7 +2,10 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
 use Magna\Install\DatabaseInstaller;
 use Magna\Install\EnvWriter;
 use Magna\Users\User;
@@ -127,8 +130,8 @@ it('completes the full installation happy path', function (): void {
     $this->post('/install/account', [
         'name' => 'Ada Admin',
         'email' => 'ada@example.com',
-        'password' => 'a-very-long-password',
-        'password_confirmation' => 'a-very-long-password',
+        'password' => 'a-very-long-passw0rd-7',
+        'password_confirmation' => 'a-very-long-passw0rd-7',
     ])->assertRedirect('/install/complete');
 
     expect(file_exists($this->dir.'/installed.json'))->toBeTrue();
@@ -158,8 +161,66 @@ it('install site step rejects any token when no token file exists', function ():
     // Old null-bypass: ($storedToken !== null && !hash_equals(...)) evaluated
     // to false when storedToken was null — attacker slipped through.
     // Fixed: ($storedToken === null || !hash_equals(...)) now correctly rejects.
+    $this->post('/install/verify', ['install_token' => 'any_arbitrary_token'])
+        ->assertRedirect('/install');
+
     $this->get('/install/site?install_token=any_arbitrary_token')
         ->assertRedirect('/install');
+});
+
+// ── Security audit 2026-12: the token is proof of file access, never shown ────
+
+it('never renders the install token into the installer page', function (): void {
+    $html = $this->get('/install')->assertOk()->getContent();
+    $token = (string) file_get_contents(storage_path('app/magna-install-token'));
+
+    expect(strlen($token))->toBeGreaterThanOrEqual(32)
+        ->and($html)->not->toContain($token)
+        ->and($html)->not->toContain('install_token=');
+
+    @unlink(storage_path('app/magna-install-token'));
+});
+
+it('moves past the requirements page only when the token from the file is submitted', function (): void {
+    $this->get('/install')->assertOk();
+    $token = (string) file_get_contents(storage_path('app/magna-install-token'));
+
+    $this->post('/install/verify', ['install_token' => 'wrong'])->assertRedirect('/install');
+    $this->get('/install/site')->assertRedirect('/install');
+
+    $this->post('/install/verify', ['install_token' => $token])->assertRedirect('/install/site');
+    $this->get('/install/site')->assertOk();
+
+    @unlink(storage_path('app/magna-install-token'));
+});
+
+it('applies the shared password policy to the installer account', function (): void {
+    Schema::create('users', function (Blueprint $table): void {
+        $table->id();
+    });
+
+    $this->withSession(['magna_install_verified' => true])
+        ->from('/install/account')
+        ->post('/install/account', [
+            'name' => 'Ada Admin',
+            'email' => 'ada@example.com',
+            'password' => 'allletterslongpassword',
+            'password_confirmation' => 'allletterslongpassword',
+        ])
+        ->assertSessionHasErrors(['password']);
+});
+
+it('keeps the installer closed when MAGNA_INSTALLED=false but accounts already exist', function (): void {
+    config(['magna.installed_override' => false]);
+
+    Schema::create('users', function (Blueprint $table): void {
+        $table->id();
+        $table->string('email');
+    });
+    DB::table('users')->insert(['email' => 'owner@example.com']);
+
+    $this->get('/install')->assertNotFound();
+    $this->post('/install/verify', ['install_token' => 'x'])->assertNotFound();
 });
 
 // ── A-02: storeSite requires magna_install_verified session flag ──────────────
