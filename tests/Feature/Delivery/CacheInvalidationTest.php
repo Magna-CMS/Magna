@@ -256,6 +256,32 @@ it('delivery list response carries a Surrogate-Key header', function (): void {
     expect($response->headers->get('Surrogate-Key'))->toContain('type:inv_article');
 });
 
+it('token-authenticated delivery responses are private and never carry s-maxage', function (): void {
+    setupCacheType('inv_article');
+    cacheTestEntry('inv_article');
+    $token = cacheDeliveryToken();
+
+    $response = $this->getJson('/api/v1/content/inv_article', ['Authorization' => 'Bearer '.$token]);
+
+    expect($response->headers->get('Cache-Control'))->toContain('private')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('s-maxage')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('public');
+});
+
+it('an application-cache hit emits the full Surrogate-Key set', function (): void {
+    setupCacheType('inv_article');
+    $entry = cacheTestEntry('inv_article');
+    $token = cacheDeliveryToken();
+    $headers = ['Authorization' => 'Bearer '.$token];
+
+    $miss = $this->getJson('/api/v1/content/inv_article', $headers);
+    $hit = $this->getJson('/api/v1/content/inv_article', $headers);
+
+    expect($hit->headers->get('X-Cache'))->toBe('HIT')
+        ->and($hit->headers->get('Surrogate-Key'))->toBe($miss->headers->get('Surrogate-Key'))
+        ->and($hit->headers->get('Surrogate-Key'))->toContain('entry:');
+});
+
 it('publish purges ONLY the affected type tag and not unrelated types', function (): void {
     Queue::fake();
     setupCacheType('type_a');
