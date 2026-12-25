@@ -59,6 +59,7 @@ final class ContentSingleController extends DeliveryController
         }
 
         return $this->rebuildWithStampedeProtection(
+            $request,
             $this->responseCache,
             $lookup->bodyCacheKey,
             $lookup->contentType->handle,
@@ -81,10 +82,10 @@ final class ContentSingleController extends DeliveryController
         $this->etag->store($lookup->cacheKey, $etagValue, $lookup->type);
 
         if ($lookup->isPublic) {
-            $this->responseCache->put($lookup->bodyCacheKey, $json, $lookup->contentType->handle);
+            $this->responseCache->put($lookup->bodyCacheKey, $json, $lookup->contentType->handle, $lookup->keys->headerValue());
         }
 
-        return $this->deliveryResponse($json, $etagValue, $lookup->keys, 'MISS');
+        return $this->deliveryResponse($request, $json, $etagValue, $lookup->keys, 'MISS');
     }
 
     /**

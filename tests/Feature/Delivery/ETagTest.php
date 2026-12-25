@@ -165,7 +165,7 @@ it('invalidateType flushes the ETag cache so the next request returns 200', func
 
 // ── Cache-Control header ──────────────────────────────────────────────────────
 
-it('response includes Cache-Control with stale-while-revalidate', function (): void {
+it('authenticated response is Cache-Control private, never shared-cacheable', function (): void {
     setupEtagType();
     $token = etagToken();
 
@@ -173,7 +173,7 @@ it('response includes Cache-Control with stale-while-revalidate', function (): v
     $response->assertStatus(200);
 
     $cc = $response->headers->get('Cache-Control') ?? '';
-    expect($cc)->toContain('stale-while-revalidate');
+    expect($cc)->toContain('private')->not->toContain('s-maxage')->not->toContain('stale-while-revalidate');
 });
 
 // ── Surrogate-Key on single endpoint include media keys ──────────────────────

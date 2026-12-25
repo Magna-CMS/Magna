@@ -35,6 +35,16 @@ final class SurrogateKeyCollector
         }
     }
 
+    /** Re-add the tokens of a previously emitted Surrogate-Key header value. */
+    public function merge(?string $headerValue): void
+    {
+        foreach (preg_split('/\s+/', trim((string) $headerValue)) ?: [] as $token) {
+            if ($token !== '') {
+                $this->keys[] = $token;
+            }
+        }
+    }
+
     public function headerValue(): string
     {
         return implode(' ', array_unique($this->keys));
