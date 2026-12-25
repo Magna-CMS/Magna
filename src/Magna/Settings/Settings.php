@@ -36,6 +36,9 @@ abstract class Settings
      */
     private ?array $syncedValues = null;
 
+    /** What toArray(maskSecrets: true) shows in place of a secret's value. */
+    public const SECRET_MASK = '[secret]';
+
     public static function group(): string
     {
         return Str::snake(str_replace('Settings', '', class_basename(static::class)));
@@ -102,7 +105,7 @@ abstract class Settings
             $isSecret = $prop->getAttributes(Secret::class) !== [];
 
             if ($maskSecrets && $isSecret) {
-                $result[$key] = '[secret]';
+                $result[$key] = self::SECRET_MASK;
             } else {
                 /** @var mixed $value */
                 $value = $prop->getValue($this);
