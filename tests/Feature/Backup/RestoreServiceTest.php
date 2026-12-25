@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Storage;
 use Magna\Backup\BackupRun;
 use Magna\Backup\Exceptions\RestoreFailedException;
 use Magna\Backup\RestoreService;
+use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
@@ -177,4 +178,26 @@ it('cleanup() removes the temporary extraction directory', function (): void {
     $service->cleanup();
 
     expect(is_dir($extractDir))->toBeFalse();
+});
+
+it('passes the configured port to psql, not the default 5432', function (): void {
+    config([
+        'database.connections.pg_port_probe' => [
+            'driver' => 'pgsql', 'host' => 'db.internal', 'port' => 6543,
+            'database' => 'magna', 'username' => 'magna', 'password' => 'pw',
+        ],
+    ]);
+
+    $method = new ReflectionMethod(RestoreService::class, 'pgsqlRestoreProcess');
+    /** @var Process $process */
+    $process = $method->invoke(new RestoreService, 'pg_port_probe', '/tmp/dump.sql');
+
+    expect($process->getCommandLine())->toContain('6543')
+        ->and($process->getCommandLine())->toContain('db.internal');
+
+    config(['database.connections.pg_port_probe.port' => null]);
+    /** @var Process $default */
+    $default = $method->invoke(new RestoreService, 'pg_port_probe', '/tmp/dump.sql');
+
+    expect($default->getCommandLine())->not->toContain('-p');
 });
