@@ -2502,6 +2502,44 @@
                 }
             }
         },
+        "/api/v1/manage/webhooks/{webhook}/rotate-secret": {
+            "post": {
+                "operationId": "manage_webhooks_rotate_secret",
+                "summary": "Rotate the signing secret (returned once)",
+                "tags": [
+                    "Management — Webhooks"
+                ],
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "webhook",
+                        "in": "path",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK"
+                    },
+                    "401": {
+                        "description": "Unauthorized"
+                    },
+                    "403": {
+                        "description": "Forbidden"
+                    },
+                    "404": {
+                        "description": "Not found"
+                    }
+                }
+            }
+        },
         "/api/v1/manage/webhooks/{webhook}/deliveries": {
             "get": {
                 "operationId": "manage_webhook_deliveries_list",

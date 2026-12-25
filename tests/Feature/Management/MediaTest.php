@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
+use Magna\Audit\AuditLog;
 use Magna\Auth\Role;
 use Magna\Media\Media;
 use Magna\Media\MediaFolder;
@@ -195,4 +196,18 @@ it('returns 403 when viewer tries to create a folder', function (): void {
     $this->withToken($token)
         ->postJson('/api/v1/manage/media/folders', ['name' => 'New'])
         ->assertForbidden();
+});
+
+it('audit-logs media folder create and delete', function (): void {
+    $token = mediaAdminToken();
+
+    $id = $this->withToken($token)
+        ->postJson('/api/v1/manage/media/folders', ['name' => 'Audited'])
+        ->assertCreated()
+        ->json('data.id');
+
+    $this->withToken($token)->deleteJson('/api/v1/manage/media/folders/'.$id)->assertNoContent();
+
+    expect(AuditLog::query()->where('action', 'media.folder_created')->where('subject_id', $id)->exists())->toBeTrue()
+        ->and(AuditLog::query()->where('action', 'media.folder_deleted')->where('subject_id', $id)->exists())->toBeTrue();
 });

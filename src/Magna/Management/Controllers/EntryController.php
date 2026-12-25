@@ -132,7 +132,8 @@ class EntryController extends ManagementController
 
         $entry = $this->findOrFail(Entry::type($type), $id, 'Entry');
 
-        $atRaw = $request->input('publish_at');
+        $validated = $request->validate(['publish_at' => ['nullable', 'date']]);
+        $atRaw = $validated['publish_at'] ?? null;
         $at = is_string($atRaw) ? Carbon::parse($atRaw) : null;
 
         $entry = $this->manager->publish($entry, $at, $this->actorId());
