@@ -18,7 +18,9 @@ class EnsureNotInstalled
 {
     public function handle(Request $request, Closure $next): Response
     {
-        abort_if(Installer::isInstalled(), 404);
+        // An explicit MAGNA_INSTALLED=false must not reopen the installer on a
+        // database that already has users.
+        abort_if(Installer::isInstalled() || Installer::hasAccounts(), 404);
 
         return $next($request);
     }
