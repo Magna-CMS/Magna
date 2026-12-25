@@ -395,6 +395,15 @@ final class ManagementPaths
                     parameters: [ResponseShapes::pathParam('webhook')],
                 ),
             ],
+            '/api/v1/manage/webhooks/{webhook}/rotate-secret' => [
+                'post' => ResponseShapes::operation(
+                    'manage_webhooks_rotate_secret',
+                    'Rotate the signing secret (returned once)',
+                    self::TAG_WEBHOOKS,
+                    ResponseShapes::guarded(['200' => 'OK'], ['404' => 'Not found']),
+                    parameters: [ResponseShapes::pathParam('webhook')],
+                ),
+            ],
             '/api/v1/manage/webhooks/{webhook}/deliveries' => [
                 'get' => ResponseShapes::operation(
                     'manage_webhook_deliveries_list',

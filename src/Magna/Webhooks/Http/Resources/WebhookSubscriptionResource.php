@@ -13,6 +13,19 @@ use Magna\Webhooks\WebhookSubscription;
  */
 class WebhookSubscriptionResource extends JsonResource
 {
+    private bool $revealSecret = false;
+
+    /**
+     * Include the signing secret. Only the create and rotate responses call
+     * this: the secret is shown once, never on a read.
+     */
+    public function withSecret(): static
+    {
+        $this->revealSecret = true;
+
+        return $this;
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -21,7 +34,7 @@ class WebhookSubscriptionResource extends JsonResource
         return [
             'id' => $this->id,
             'url' => $this->url,
-            'secret' => $this->secret,
+            ...($this->revealSecret ? ['secret' => $this->secret] : []),
             'events' => $this->events,
             'active' => $this->active,
             'description' => $this->description,
