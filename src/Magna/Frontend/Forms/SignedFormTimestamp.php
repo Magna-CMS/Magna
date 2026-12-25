@@ -10,8 +10,10 @@ namespace Magna\Frontend\Forms;
  *
  * Signed, so a bot cannot post an old time to pass; scoped by $purpose,
  * so a stamp issued for one plugin's form cannot be replayed at another's.
- * There is deliberately no maximum age: a form on a cached page keeps the
- * stamp of the render that was cached, and that must still pass.
+ * A stamp expires after `magna.forms.timestamp_max_age` seconds (default 24 h):
+ * a form on a cached page keeps the stamp of the render that was cached, so
+ * the window must outlast any sane page-cache lifetime, but an unbounded one
+ * would let a single harvested stamp be replayed forever.
  */
 final class SignedFormTimestamp
 {
@@ -42,7 +44,16 @@ final class SignedFormTimestamp
             return false;
         }
 
-        return (now()->getTimestamp() - (int) $issuedAt) >= $minSeconds;
+        $age = now()->getTimestamp() - (int) $issuedAt;
+
+        return $age >= $minSeconds && $age <= self::maxAge();
+    }
+
+    private static function maxAge(): int
+    {
+        $configured = config('magna.forms.timestamp_max_age');
+
+        return is_int($configured) && $configured > 0 ? $configured : 86_400;
     }
 
     private static function sign(string $purpose, int $issuedAt): string

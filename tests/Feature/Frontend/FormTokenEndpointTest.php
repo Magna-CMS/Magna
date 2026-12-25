@@ -103,11 +103,36 @@ it('rejects a stamp that is forged, mangled or missing', function (mixed $stamp)
     'array' => [['x']],
 ]);
 
-it('keeps passing a stamp a cached page has carried for days', function (): void {
+it('keeps passing a stamp a cached page has carried for hours', function (): void {
     $stamp = SignedFormTimestamp::issue('magna-forms');
-    $this->travel(9)->days();
+    $this->travel(23)->hours();
 
     expect(SignedFormTimestamp::passes($stamp, 'magna-forms', 2))->toBeTrue();
+});
+
+it('rejects an expired stamp', function (): void {
+    $stamp = SignedFormTimestamp::issue('magna-forms');
+    $this->travel(25)->hours();
+
+    expect(SignedFormTimestamp::passes($stamp, 'magna-forms', 2))->toBeFalse();
+});
+
+it('honours a configured stamp lifetime', function (): void {
+    config(['magna.forms.timestamp_max_age' => 600]);
+    $stamp = SignedFormTimestamp::issue('magna-forms');
+    $this->travel(11)->minutes();
+
+    expect(SignedFormTimestamp::passes($stamp, 'magna-forms', 2))->toBeFalse();
+});
+
+it('throttles the form-token endpoint', function (): void {
+    $limit = config()->integer('magna.forms.token_throttle');
+
+    for ($i = 0; $i < $limit; $i++) {
+        $this->getJson('/_magna/form-token')->assertOk();
+    }
+
+    $this->getJson('/_magna/form-token')->assertStatus(429);
 });
 
 it('still verifies a stamp the Forms plugin issued before the move into core', function (): void {
