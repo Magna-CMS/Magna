@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Magna\Media;
 
+use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Application;
 use Illuminate\Routing\Middleware\SubstituteBindings;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Livewire\Livewire;
+use Magna\Media\Console\MediaPruneOrphanUploadsCommand;
 use Magna\Media\Console\MediaReconvertCommand;
 use Magna\Media\Http\Controllers\MediaServeController;
 use Magna\Media\Livewire\MediaPickerModal;
@@ -36,6 +38,7 @@ class MediaServiceProvider extends ServiceProvider
         });
 
         $this->app->singleton(MediaUrlResolver::class);
+        $this->app->singleton(MediaUploadService::class);
     }
 
     public function boot(): void
@@ -66,8 +69,12 @@ class MediaServiceProvider extends ServiceProvider
             ->middleware(SubstituteBindings::class)
             ->name('magna.media.serve.public');
 
+        $this->callAfterResolving(Schedule::class, function (Schedule $schedule): void {
+            $schedule->command('magna:media:prune-orphans')->daily();
+        });
+
         if ($this->app->runningInConsole()) {
-            $this->commands([MediaReconvertCommand::class]);
+            $this->commands([MediaReconvertCommand::class, MediaPruneOrphanUploadsCommand::class]);
         }
     }
 }

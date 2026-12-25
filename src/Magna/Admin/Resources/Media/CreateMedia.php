@@ -6,9 +6,8 @@ namespace Magna\Admin\Resources\Media;
 
 use Filament\Resources\Pages\CreateRecord;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\Storage;
 use Magna\Admin\Resources\MediaResource;
-use Magna\Media\MediaIngestor;
+use Magna\Media\MediaUploadService;
 
 class CreateMedia extends CreateRecord
 {
@@ -23,7 +22,8 @@ class CreateMedia extends CreateRecord
      * override routes the raw upload back through MediaIngestor and deletes
      * the unsanitized original, so the admin panel can no longer be used to
      * land an unsanitized file (e.g. an SVG with a script payload) directly
-     * in the public webroot.
+     * in the public webroot. MediaUploadService deletes the raw file even
+     * when ingest throws, and fires MediaCreated like the API path does.
      *
      * @param  array<string, mixed>  $data
      */
@@ -37,21 +37,13 @@ class CreateMedia extends CreateRecord
             throw new \RuntimeException('No file was uploaded.');
         }
 
-        $disk = 'public';
-        $fullPath = Storage::disk($disk)->path($storedPath);
-
-        $media = app(MediaIngestor::class)->ingest(
-            sourcePath: $fullPath,
-            originalFilename: basename($storedPath),
-            disk: $disk,
+        $media = app(MediaUploadService::class)->ingestStoredUpload(
+            disk: 'public',
+            storedPath: $storedPath,
             folderId: is_string($data['folder_id'] ?? null) ? $data['folder_id'] : null,
             alt: is_string($data['alt'] ?? null) ? $data['alt'] : null,
             title: is_string($data['title'] ?? null) ? $data['title'] : null,
         );
-
-        // The raw, unsanitized upload Filament wrote before this hook ran is
-        // no longer needed — MediaIngestor stored its own sanitized copy.
-        Storage::disk($disk)->delete($storedPath);
 
         return $media;
     }
