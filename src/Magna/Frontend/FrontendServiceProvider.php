@@ -34,7 +34,9 @@ final class FrontendServiceProvider extends ServiceProvider
         // block views that already live under the same namespace.
         $this->loadViewsFrom(__DIR__.'/resources/views', 'magna');
 
-        Route::middleware('web')
+        $throttle = config('magna.forms.token_throttle');
+
+        Route::middleware(['web', 'throttle:'.(is_int($throttle) && $throttle > 0 ? $throttle : 60).',1'])
             ->get('/_magna/form-token', FormTokenController::class)
             ->name('magna.form-token');
     }
