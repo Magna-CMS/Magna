@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ae1a66f84f45723b9e890b3ddce73864",
+    "content-hash": "2f3e2533b3154dce9e4e051735df81b1",
     "packages": [
         {
             "name": "anourvalar/eloquent-serialize",
@@ -11771,6 +11771,71 @@
                 "source": "https://github.com/laravel/pint"
             },
             "time": "2026-11-11T16:45:13+00:00"
+        },
+        {
+            "name": "magna-cms/devtools",
+            "version": "v0.1.1",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/Magna-CMS/Magna-AI-DevTools.git",
+                "reference": "080df70ee603dc0139cd03555bc6b446e50571b1"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/Magna-CMS/Magna-AI-DevTools/zipball/080df70ee603dc0139cd03555bc6b446e50571b1",
+                "reference": "080df70ee603dc0139cd03555bc6b446e50571b1",
+                "shasum": ""
+            },
+            "require": {
+                "illuminate/support": "^13.0",
+                "php": "^8.3"
+            },
+            "require-dev": {
+                "illuminate/view": "^13.0"
+            },
+            "suggest": {
+                "laravel/boost": "Installs the Magna guidelines and skills into your AI coding agent via php artisan boost:install.",
+                "magna-cms/plugin-sdk": "The official SDK every Magna plugin builds against."
+            },
+            "type": "library",
+            "extra": {
+                "laravel": {
+                    "providers": [
+                        "Magna\\DevTools\\DevToolsServiceProvider"
+                    ]
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Magna\\DevTools\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Magna Team"
+                }
+            ],
+            "description": "Magna AI DevTools — makes AI coding agents Magna-aware for core, plugin, theme and API integration development.",
+            "homepage": "https://github.com/Magna-CMS/Magna-AI-DevTools",
+            "keywords": [
+                "Devtools",
+                "ai",
+                "boost",
+                "magna",
+                "magna-cms",
+                "mcp",
+                "plugin-development",
+                "theme-development"
+            ],
+            "support": {
+                "issues": "https://github.com/Magna-CMS/Magna-AI-DevTools/issues",
+                "source": "https://github.com/Magna-CMS/Magna-AI-DevTools"
+            },
+            "time": "2026-12-26T13:23:03+00:00"
         },
         {
             "name": "mockery/mockery",
