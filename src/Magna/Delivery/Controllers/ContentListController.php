@@ -41,6 +41,7 @@ final class ContentListController extends DeliveryController
         $bodyCacheKey = $this->responseCache->cacheKey($request);
 
         return $this->rebuildWithStampedeProtection(
+            $request,
             $this->responseCache,
             $bodyCacheKey,
             $contentType->handle,
@@ -132,8 +133,8 @@ final class ContentListController extends DeliveryController
 
         $etagValue = '"'.hash('sha256', $json).'"';
         $this->etag->store($cacheKey, $etagValue, $type);
-        $this->responseCache->put($bodyCacheKey, $json, $contentType->handle);
+        $this->responseCache->put($bodyCacheKey, $json, $contentType->handle, $keys->headerValue());
 
-        return $this->deliveryResponse($json, $etagValue, $keys, 'MISS');
+        return $this->deliveryResponse($request, $json, $etagValue, $keys, 'MISS');
     }
 }
