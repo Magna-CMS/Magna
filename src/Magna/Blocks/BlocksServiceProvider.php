@@ -17,7 +17,7 @@ class BlocksServiceProvider extends ServiceProvider
         $this->app->singleton(BlockRegistry::class, function (): BlockRegistry {
             $registry = new BlockRegistry;
 
-            // Load the 19 core block definitions from their JSON schemas
+            // Load the core block definitions from their JSON schemas
             $registry->loadFromDirectory(__DIR__.'/blocks');
 
             return $registry;

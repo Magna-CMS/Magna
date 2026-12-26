@@ -14,8 +14,9 @@ use Magna\Delivery\Controllers\PreviewTokenController;
 | Magna Delivery — REST API routes
 |--------------------------------------------------------------------------
 | Prefix: /api/v1  (set in DeliveryServiceProvider)
-| Delivery endpoints: delivery or management tokens accepted.
-| Management-only endpoints: management token required.
+| Delivery endpoints: a delivery-scope token is required (a management token
+| is rejected with 403 by MagnaApiMiddleware).
+| Management-only endpoints: a management-scope token is required.
 */
 
 // Health probe — no auth required; used by load balancers and Octane smoke tests.
