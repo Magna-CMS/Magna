@@ -117,3 +117,45 @@ it('leaves failed and pending runs untouched', function (): void {
 
     expect(BackupRun::query()->find($failed->id))->not->toBeNull();
 });
+
+it('also deletes the secondary copy of a pruned backup', function (): void {
+    Storage::fake('secondary');
+
+    $settings = BackupSettings::get();
+    $settings->retention_count = 1;
+    $settings->retention_days = 1;
+    $settings->save();
+
+    $old = makeBackupRun('100');
+    Storage::disk('secondary')->put('mirror/old.zip', 'mirror marker');
+    $old->update(['secondary_disk' => 'secondary', 'secondary_path' => 'mirror/old.zip']);
+
+    $recent = makeBackupRun('1');
+    Storage::disk('secondary')->put('mirror/recent.zip', 'mirror marker');
+    $recent->update(['secondary_disk' => 'secondary', 'secondary_path' => 'mirror/recent.zip']);
+
+    Artisan::call('magna:backup:prune');
+
+    expect(BackupRun::query()->find($old->id))->toBeNull()
+        ->and(Storage::disk('public')->exists($old->path))->toBeFalse()
+        ->and(Storage::disk('secondary')->exists('mirror/old.zip'))->toBeFalse()
+        ->and(Storage::disk('secondary')->exists('mirror/recent.zip'))->toBeTrue();
+});
+
+it('prunes a backup that has no secondary copy without touching other disks', function (): void {
+    Storage::fake('secondary');
+    Storage::disk('secondary')->put('mirror/unrelated.zip', 'keep me');
+
+    $settings = BackupSettings::get();
+    $settings->retention_count = 1;
+    $settings->retention_days = 1;
+    $settings->save();
+
+    $old = makeBackupRun('100');
+    makeBackupRun('1');
+
+    Artisan::call('magna:backup:prune');
+
+    expect(BackupRun::query()->find($old->id))->toBeNull()
+        ->and(Storage::disk('secondary')->exists('mirror/unrelated.zip'))->toBeTrue();
+});

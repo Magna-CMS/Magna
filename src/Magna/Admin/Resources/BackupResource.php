@@ -10,6 +10,7 @@ use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Filament\Resources\Pages\PageRegistration;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
@@ -20,6 +21,8 @@ use Illuminate\Support\HtmlString;
 use Magna\Admin\Resources\BackupRun\ListBackupRuns;
 use Magna\Backup\BackupRun;
 use Magna\Backup\Jobs\RestoreBackupJob;
+use Magna\Backup\RestoreAuthorizer;
+use Magna\Support\Bytes;
 
 class BackupResource extends Resource
 {
@@ -98,7 +101,7 @@ class BackupResource extends Resource
 
                 TextColumn::make('size_bytes')
                     ->label('Size')
-                    ->formatStateUsing(fn (?int $state): string => static::formatBytes($state))
+                    ->formatStateUsing(fn (?int $state): string => $state === null ? '—' : Bytes::human($state))
                     ->placeholder('—'),
 
                 TextColumn::make('duration')
@@ -159,8 +162,7 @@ class BackupResource extends Resource
                     ->icon('heroicon-o-arrow-uturn-left')
                     ->color('danger')
                     ->visible(fn (BackupRun $record): bool => $record->status === BackupRun::STATUS_SUCCESS
-                        && (auth()->user()?->isSuperAdmin() ?? false)
-                        && (auth()->user()?->can('backup.restore') ?? false))
+                        && RestoreAuthorizer::permitted())
                     ->schema([
                         Placeholder::make('warning')
                             ->hiddenLabel()
@@ -191,6 +193,8 @@ class BackupResource extends Resource
                     ->modalSubmitActionLabel('Restore')
                     ->requiresConfirmation()
                     ->action(function (BackupRun $record, array $data): void {
+                        RestoreAuthorizer::authorize();
+
                         $userId = auth()->id();
 
                         RestoreBackupJob::dispatch(
@@ -209,21 +213,7 @@ class BackupResource extends Resource
             ->defaultSort('started_at', 'desc');
     }
 
-    private static function formatBytes(?int $bytes): string
-    {
-        if ($bytes === null) {
-            return '—';
-        }
-
-        return match (true) {
-            $bytes >= 1_073_741_824 => number_format($bytes / 1_073_741_824, 2).' GB',
-            $bytes >= 1_048_576 => number_format($bytes / 1_048_576, 1).' MB',
-            $bytes >= 1_024 => number_format($bytes / 1_024, 0).' KB',
-            default => number_format($bytes).' B',
-        };
-    }
-
-    /** @return array<string, class-string> */
+    /** @return array<string, PageRegistration> */
     public static function getPages(): array
     {
         return [

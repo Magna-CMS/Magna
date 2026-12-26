@@ -27,7 +27,7 @@ beforeEach(function (): void {
 function backupSettingsFor(array $overrides = []): BackupSettings
 {
     $settings = BackupSettings::get();
-    $settings->disk = 'public'; // StorageSettings default is 'local' — must not collide
+    $settings->disk = 'server'; // StorageSettings default is 'local' — must not collide
     $settings->include_database = false;
     $settings->include_files = false;
     $settings->include_config = true;
@@ -43,7 +43,7 @@ function backupSettingsFor(array $overrides = []): BackupSettings
 
 afterEach(function (): void {
     // Clean up anything actually written to the public disk during a test.
-    Storage::disk('public')->deleteDirectory((string) config('backup.backup.name'));
+    Storage::disk('magna_backups')->deleteDirectory((string) config('backup.backup.name'));
 });
 
 it('produces a valid archive on the configured disk containing the settings export', function (): void {
@@ -51,11 +51,11 @@ it('produces a valid archive on the configured disk containing the settings expo
 
     $result = (new BackupService)->run($settings, 'test-backup.zip');
 
-    expect($result->disk)->toBe('public')
+    expect($result->disk)->toBe('magna_backups')
         ->and($result->sizeBytes)->toBeGreaterThan(0)
-        ->and(Storage::disk('public')->exists($result->path))->toBeTrue();
+        ->and(Storage::disk('magna_backups')->exists($result->path))->toBeTrue();
 
-    $absolutePath = Storage::disk('public')->path($result->path);
+    $absolutePath = Storage::disk('magna_backups')->path($result->path);
     $zip = new ZipArchive;
     expect($zip->open($absolutePath))->toBeTrue();
 
@@ -78,7 +78,7 @@ it('masks secret settings fields inside the exported config', function (): void 
 
     $result = (new BackupService)->run($settings, 'test-backup-secrets.zip');
 
-    $absolutePath = Storage::disk('public')->path($result->path);
+    $absolutePath = Storage::disk('magna_backups')->path($result->path);
     $zip = new ZipArchive;
     $zip->open($absolutePath);
 
@@ -106,7 +106,7 @@ it('refuses to run when the destination currently collides with the media disk, 
 
     // Drift: StorageSettings changes independently after BackupSettings was saved.
     $storage = StorageSettings::get();
-    $storage->disk = 'public';
+    $storage->disk = 'server';
     $storage->save();
 
     expect(fn () => (new BackupService)->run($settings))
@@ -123,7 +123,7 @@ it('writes exactly one settings-export entry when only config is included', func
 
     $result = (new BackupService)->run($settings, 'test-backup-nodupe.zip');
 
-    $absolutePath = Storage::disk('public')->path($result->path);
+    $absolutePath = Storage::disk('magna_backups')->path($result->path);
     $zip = new ZipArchive;
     $zip->open($absolutePath);
 
@@ -147,15 +147,15 @@ it('writes the same archive to both primary and secondary disks', function (): v
     $storage->disk = 'not-a-real-disk-for-this-test';
     $storage->save();
 
-    $settings = backupSettingsFor(['disk' => 'local', 'secondary_disk' => 'public']);
+    $settings = backupSettingsFor(['disk' => 'local', 'secondary_disk' => 'server']);
 
     $result = (new BackupService)->run($settings, 'test-backup-multi.zip');
 
     expect($result->disk)->toBe('local')
-        ->and($result->secondaryDisk)->toBe('public')
+        ->and($result->secondaryDisk)->toBe('magna_backups')
         ->and($result->secondaryPath)->toBe($result->path)
         ->and(Storage::disk('local')->exists($result->path))->toBeTrue()
-        ->and(Storage::disk('public')->exists($result->secondaryPath))->toBeTrue();
+        ->and(Storage::disk('magna_backups')->exists($result->secondaryPath))->toBeTrue();
 
     Storage::disk('local')->deleteDirectory((string) config('backup.backup.name'));
 });
@@ -168,7 +168,7 @@ it('refuses to run when the secondary destination collides with the media disk',
 });
 
 it('refuses to run when the secondary destination equals the primary', function (): void {
-    $settings = backupSettingsFor(['secondary_disk' => 'public']); // primary is also 'public'
+    $settings = backupSettingsFor(['secondary_disk' => 'server']); // primary is also 'server'
 
     expect(fn () => (new BackupService)->run($settings))
         ->toThrow(BackupConfigurationException::class);
@@ -188,7 +188,7 @@ it('encrypts the archive when encryption_password is set, regardless of destinat
 
     $result = (new BackupService)->run($settings, 'test-backup-encrypted.zip');
 
-    $absolutePath = Storage::disk('public')->path($result->path);
+    $absolutePath = Storage::disk('magna_backups')->path($result->path);
     $zip = new ZipArchive;
     $zip->open($absolutePath);
 
@@ -202,4 +202,89 @@ it('encrypts the archive when encryption_password is set, regardless of destinat
     expect(json_decode((string) $decrypted, true))->toBeArray();
 
     $zip->close();
+});
+/*
+|--------------------------------------------------------------------------
+| Backing up onto the same server
+|--------------------------------------------------------------------------
+|
+| The destination is refused when it resolves to the media disk — an archive
+| kept inside the thing it is backing up goes when that goes. Right, but on a
+| default install the media disk IS 'local', and the only other on-machine
+| choice was 'public', which is served over HTTP: the whole database and file
+| tree behind a URL. So an install with local media had nowhere safe to write
+| and never produced a single backup, failing every run with a message about a
+| collision it could do nothing about.
+|
+| 'server' is that somewhere: its own disk, a sibling of the media disk rather
+| than inside it, and outside the webroot.
+*/
+
+it('does not collide with a media disk that is also local', function (): void {
+    $storage = StorageSettings::get();
+    $storage->disk = 'local';
+    $storage->save();
+
+    $settings = backupSettingsFor(['disk' => 'server']);
+
+    expect($settings->collidesWithMediaDisk(StorageSettings::get()))->toBeFalse();
+});
+
+it('still refuses the media disk itself', function (): void {
+    // The guard this works around must keep working.
+    $storage = StorageSettings::get();
+    $storage->disk = 'local';
+    $storage->save();
+
+    expect(backupSettingsFor(['disk' => 'local'])->collidesWithMediaDisk(StorageSettings::get()))->toBeTrue();
+});
+
+it('writes the archive to a private directory outside the media disk and the webroot', function (): void {
+    $root = config('filesystems.disks.magna_backups.root');
+
+    expect($root)->toBe(storage_path('app/backups'))
+        // Not inside either of Laravel's own disks — a sibling of both.
+        ->and($root)->not->toStartWith(config('filesystems.disks.local.root').DIRECTORY_SEPARATOR)
+        ->and($root)->not->toStartWith(config('filesystems.disks.public.root').DIRECTORY_SEPARATOR)
+        // storage/app/public is the only storage path symlinked into public/.
+        ->and(config('filesystems.disks.magna_backups.serve'))->toBeFalse();
+});
+
+it('produces a real archive on the server destination', function (): void {
+    $storage = StorageSettings::get();
+    $storage->disk = 'local';
+    $storage->save();
+
+    $settings = backupSettingsFor(['disk' => 'server']);
+
+    $result = (new BackupService)->run($settings, 'server-destination-test.zip');
+
+    expect($result->path)->not->toBeNull()
+        ->and(Storage::disk('magna_backups')->exists($result->path))->toBeTrue();
+
+    Storage::disk('magna_backups')->delete($result->path);
+});
+
+it('needs no encryption password, because the archive never leaves the machine', function (): void {
+    // Required for a bucket, where the archive does leave — not here.
+    expect(backupSettingsFor(['disk' => 'server'])->requiresEncryption())->toBeFalse();
+});
+
+it('refuses the public disk as a destination because it is served over HTTP', function (): void {
+    $settings = backupSettingsFor(['disk' => 'public']);
+
+    expect(fn () => (new BackupService)->run($settings))
+        ->toThrow(BackupConfigurationException::class, 'public disk');
+
+    $secondary = backupSettingsFor(['disk' => 'server', 'secondary_disk' => 'public']);
+
+    expect(fn () => (new BackupService)->run($secondary))
+        ->toThrow(BackupConfigurationException::class, 'public disk');
+});
+
+it('refuses a files backup with no encryption password because it contains the environment file', function (): void {
+    $settings = backupSettingsFor(['disk' => 'server', 'include_files' => true, 'encryption_password' => null]);
+
+    expect(fn () => (new BackupService)->run($settings))
+        ->toThrow(BackupConfigurationException::class, 'encryption password');
 });

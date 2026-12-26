@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Magna\Admin\Pages;
 
 use Filament\Actions\Action;
-use Filament\Forms\ComponentContainer;
 use Filament\Forms\Components\Placeholder;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TagsInput;
@@ -16,6 +15,7 @@ use Filament\Forms\Contracts\HasForms;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Components\Actions as SchemaActions;
+use Filament\Schemas\Components\Component;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
 use Illuminate\Support\HtmlString;
@@ -23,7 +23,9 @@ use Magna\Admin\Support\S3CredentialFields;
 use Magna\Plugins\PluginRecord;
 use Magna\Settings\ContentSettings;
 use Magna\Settings\GeneralSettings;
+use Magna\Settings\GeneralSettingsPersister;
 use Magna\Settings\LocalizationSettings;
+use Magna\Settings\MailConfigurator;
 use Magna\Settings\MailSettings;
 use Magna\Settings\MediaSettings;
 use Magna\Settings\PerformanceSettings;
@@ -33,10 +35,14 @@ use Magna\Settings\UrlSettings;
 
 /**
  * Unified settings page: every settings group lives on one scrollable page,
- * split into anchored sections with a sticky side sub-nav (see the view). This
- * replaces the previous one-page-per-group navigation.
+ * split into anchored sections. This replaces the previous one-page-per-group
+ * navigation.
  *
- * @property ComponentContainer $form
+ * anchor() stamps an id on each Section so a link can land on one. A
+ * `sections()` method once listed the same nine again for a sticky sub-nav the
+ * view never grew; it is gone — if that sub-nav arrives, it reads the anchors.
+ *
+ * @property Schema $form
  */
 class SettingsPage extends Page implements HasForms
 {
@@ -56,6 +62,7 @@ class SettingsPage extends Page implements HasForms
 
     protected string $view = 'magna::admin.settings';
 
+    /** @var array<string, mixed>|null */
     public ?array $data = [];
 
     public static function canAccess(): bool
@@ -63,30 +70,10 @@ class SettingsPage extends Page implements HasForms
         return auth()->user()?->can('settings.manage') ?? false;
     }
 
-    /**
-     * The section anchors, in order, for the sticky side navigation.
-     *
-     * @return array<int, array{id: string, label: string, icon: string}>
-     */
-    public function sections(): array
-    {
-        return [
-            ['id' => 'general', 'label' => 'General', 'icon' => 'heroicon-o-cog-6-tooth'],
-            ['id' => 'localization', 'label' => 'Localization', 'icon' => 'heroicon-o-language'],
-            ['id' => 'content', 'label' => 'Content', 'icon' => 'heroicon-o-document-text'],
-            ['id' => 'media', 'label' => 'Media', 'icon' => 'heroicon-o-photo'],
-            ['id' => 'email', 'label' => 'Email', 'icon' => 'heroicon-o-envelope'],
-            ['id' => 'storage', 'label' => 'Storage', 'icon' => 'heroicon-o-circle-stack'],
-            ['id' => 'urls', 'label' => 'URLs & Frontend', 'icon' => 'heroicon-o-link'],
-            ['id' => 'security', 'label' => 'Security', 'icon' => 'heroicon-o-shield-check'],
-            ['id' => 'performance', 'label' => 'Performance', 'icon' => 'heroicon-o-bolt'],
-        ];
-    }
-
     private function magnaPagesInstalled(): bool
     {
         return PluginRecord::query()
-            ->where('name', 'magna/pages')
+            ->where('name', 'magna-cms/pages')
             ->where('enabled', true)
             ->exists();
     }
@@ -105,6 +92,8 @@ class SettingsPage extends Page implements HasForms
 
         $this->form->fill([
             // General
+            'site_name' => $general->site_name,
+            'site_tagline' => $general->site_tagline,
             'registration_enabled' => $general->registration_enabled,
             'timezone' => $general->timezone,
             'default_locale' => $general->default_locale,
@@ -134,6 +123,15 @@ class SettingsPage extends Page implements HasForms
             'username' => $mail->username,
             'from_address' => $mail->from_address,
             'from_name' => $mail->from_name,
+            'ses_key' => $mail->ses_key,
+            'ses_secret' => null,
+            'ses_region' => $mail->ses_region,
+            'mailgun_domain' => $mail->mailgun_domain,
+            'mailgun_secret' => null,
+            'mailgun_endpoint' => $mail->mailgun_endpoint,
+            // Secrets are never sent back to the browser; blank means "keep".
+            'resend_key' => null,
+            'postmark_token' => null,
             // Storage
             'disk' => $storage->disk,
             's3_key' => $storage->s3_key,
@@ -165,6 +163,11 @@ class SettingsPage extends Page implements HasForms
             ->statePath('data')
             ->components([
                 $this->anchor('general', 'General', [
+                    // Read by core's logo block and every page title on a
+                    // rendered site — until these had a form, a published site
+                    // called itself "Magna CMS" and only tinker could argue.
+                    TextInput::make('site_name')->label('Site name')->required()->maxLength(255)->placeholder('My Site')->helperText('Shown in page titles, the logo block and anywhere the site names itself.'),
+                    TextInput::make('site_tagline')->label('Tagline')->maxLength(255)->placeholder('A short line about the site')->helperText('A one-line description themes and metadata can use. Optional.'),
                     Toggle::make('registration_enabled')->label('Allow public registration')->helperText('When disabled, only admins can create new user accounts.')->inline(false),
                     Select::make('timezone')->label('Default timezone')->required()->searchable()->options(fn (): array => array_combine(timezone_identifiers_list(), timezone_identifiers_list())),
                     TextInput::make('default_locale')->label('Default language')->required()->maxLength(10)->placeholder('en')->helperText('BCP 47 locale code (e.g. en, fr, de).'),
@@ -239,7 +242,7 @@ class SettingsPage extends Page implements HasForms
     }
 
     /**
-     * @param  array<int, mixed>  $components
+     * @param  array<int, Component>  $components
      * @param  array<int, Action>  $headerActions
      */
     private function anchor(string $id, string $label, array $components, array $headerActions = []): Section
@@ -251,7 +254,7 @@ class SettingsPage extends Page implements HasForms
     }
 
     /**
-     * @return array<int, mixed>
+     * @return array<int, Component>
      */
     private function urlComponents(): array
     {
@@ -277,6 +280,15 @@ class SettingsPage extends Page implements HasForms
                         </div>
                     </div>
                 HTML)),
+            // "Then return here" was the whole instruction, with nowhere to go
+            // in between — a notice naming a plugin owes you the screen that
+            // installs it.
+            SchemaActions::make([
+                Action::make('installMagnaPages')
+                    ->label('Install Magna Pages')
+                    ->icon('heroicon-o-puzzle-piece')
+                    ->url(PluginsPage::getUrl()),
+            ]),
             $cdn,
         ];
     }
@@ -286,100 +298,22 @@ class SettingsPage extends Page implements HasForms
         /** @var array<string, mixed> $data */
         $data = $this->form->getState();
 
-        $str = static fn (mixed $v): string => is_string($v) ? $v : '';
-        $trim = static fn (mixed $v): string => rtrim(is_string($v) ? $v : '', '/');
-        $int = static fn (mixed $v): int => (int) $v;
+        // The non-mail aggregates have one writer, extracted from the 129
+        // lines that used to live here (the BackupPlanPersister treatment).
+        app(GeneralSettingsPersister::class)->persist($data, $this->magnaPagesInstalled());
 
-        $general = GeneralSettings::get();
-        $general->registration_enabled = (bool) ($data['registration_enabled'] ?? false);
-        $general->timezone = $str($data['timezone'] ?? 'UTC');
-        $general->default_locale = $str($data['default_locale'] ?? 'en');
-        $general->date_format = $str($data['date_format'] ?? 'Y-m-d');
-        $general->time_format = $str($data['time_format'] ?? 'H:i');
-        $general->first_day_of_week = $int($data['first_day_of_week'] ?? 1);
-        $general->currency = $str($data['currency'] ?? '');
-        $general->save();
+        // One writer for both settings surfaces. This tab draws its fields
+        // from MailSettingsPage::fields(), and a second copy of the write-back
+        // is how the Resend and Postmark tokens reached that page and never
+        // reached this one.
+        MailSettingsPage::persist($data)->save();
 
-        $localization = LocalizationSettings::get();
-        $localization->available_locales = array_values((array) ($data['available_locales'] ?? []));
-        $localization->fallback_locale = $str($data['fallback_locale'] ?? 'en');
-        $localization->rtl_locales = array_values((array) ($data['rtl_locales'] ?? []));
-        $localization->save();
-
-        $content = ContentSettings::get();
-        $content->default_status = $str($data['default_status'] ?? 'draft');
-        $content->revision_limit = $int($data['revision_limit'] ?? 50);
-        $content->autosave_interval = $int($data['autosave_interval'] ?? 60);
-        $content->save();
-
-        $media = MediaSettings::get();
-        $media->max_image_upload_bytes = $int($data['max_image_upload_bytes'] ?? 0);
-        $media->max_svg_upload_bytes = $int($data['max_svg_upload_bytes'] ?? 0);
-        $media->max_document_upload_bytes = $int($data['max_document_upload_bytes'] ?? 0);
-        $media->default_image_quality = $int($data['default_image_quality'] ?? 90);
-        $media->webp_enabled = (bool) ($data['webp_enabled'] ?? false);
-        $media->avif_enabled = (bool) ($data['avif_enabled'] ?? false);
-        $media->save();
-
-        $mail = MailSettings::get();
-        $mail->driver = $str($data['driver'] ?? 'smtp');
-        $mail->host = $str($data['host'] ?? '');
-        $mail->port = $int($data['port'] ?? 25);
-        $mail->username = ($data['username'] ?? null) ?: null;
-        $mail->from_address = $str($data['from_address'] ?? '');
-        $mail->from_name = $str($data['from_name'] ?? '');
-        if (filled($data['password'] ?? null)) {
-            $mail->password = $str($data['password']);
-        }
-        $mail->save();
-
-        $storage = StorageSettings::get();
-        $storage->disk = $str($data['disk'] ?? 'local');
-        $storage->s3_key = ($data['s3_key'] ?? null) ?: null;
-        $storage->s3_bucket = ($data['s3_bucket'] ?? null) ?: null;
-        $storage->s3_region = ($data['s3_region'] ?? null) ?: null;
-        $storage->s3_url = ($data['s3_url'] ?? null) ?: null;
-        if (filled($data['s3_secret'] ?? null)) {
-            $storage->s3_secret = $str($data['s3_secret']);
-        }
-        $storage->save();
-
-        $url = UrlSettings::get();
-        $url->cdn_url = $trim($data['cdn_url'] ?? null);
-        if ($this->magnaPagesInstalled()) {
-            $url->frontend_url = $trim($data['frontend_url'] ?? null);
-            $url->preview_base_url = $trim($data['preview_base_url'] ?? null);
-        }
-        $url->save();
-
-        $security = SecuritySettings::get();
-        $security->force_https = (bool) ($data['force_https'] ?? false);
-        $security->require_email_verification = (bool) ($data['require_email_verification'] ?? false);
-        $security->session_lifetime = $int($data['session_lifetime'] ?? 120);
-        $security->save();
-
-        $performance = PerformanceSettings::get();
-        $performance->cache_driver = $str($data['cache_driver'] ?? 'database');
-        $performance->queue_connection = $str($data['queue_connection'] ?? 'database');
-        // Only written when actually present: these inputs are ->visible()
-        // behind a Redis driver being selected, and Filament omits hidden
-        // components from the state. Falling back to a default here would
-        // reset a configured Redis host to 127.0.0.1 every time someone saved
-        // this page while on the file/database drivers.
-        if (array_key_exists('redis_host', $data)) {
-            $performance->redis_host = $str($data['redis_host']) ?: '127.0.0.1';
-        }
-        if (array_key_exists('redis_port', $data)) {
-            $performance->redis_port = $int($data['redis_port']) ?: 6379;
-        }
-        if (array_key_exists('redis_database', $data)) {
-            $performance->redis_database = $int($data['redis_database']);
-        }
-        $performance->octane_server = $str($data['octane_server'] ?? 'frankenphp');
-        if (filled($data['redis_password'] ?? null)) {
-            $performance->redis_password = $str($data['redis_password']);
-        }
-        $performance->save();
+        // Fold the new values over config immediately, as the dedicated page
+        // does. Without it the mailer keeps whatever was read at boot, so
+        // anything sent in the rest of this request — a test send, a
+        // notification raised by another setting on this very form — goes out
+        // through the settings the administrator has just replaced.
+        app(MailConfigurator::class)->apply();
 
         // Refresh secret fields so they show blank again.
         $this->form->fill(array_merge($data, ['password' => null, 's3_secret' => null, 'redis_password' => null]));
@@ -387,11 +321,40 @@ class SettingsPage extends Page implements HasForms
         Notification::make()->title('Settings saved.')->success()->send();
     }
 
+    /**
+     * Sends a test message to the signed-in administrator.
+     *
+     * To themselves rather than to an address they type: the point is to prove
+     * the transport works, and a form that accepts any recipient turns the
+     * panel into something that can be used to send mail to strangers.
+     */
+    public function sendTestEmail(): void
+    {
+        // One body behind both test buttons — this page's copy had drifted
+        // into a near-verbatim duplicate of the mail page's.
+        MailSettingsPage::sendTestToSignedInUser();
+    }
+
     /** @return array<int, Action> */
     protected function getHeaderActions(): array
     {
         return [
             Action::make('save')->label('Save all settings')->action(fn () => $this->save()),
+
+            /*
+             * Proving the mail settings work belongs where they are edited.
+             *
+             * The test send was built on MailSettingsPage, which is hidden from
+             * the navigation — so on every install the only reachable Email tab
+             * was this one, and it had no way to find out whether a single
+             * value on it was right. An administrator configuring a relay could
+             * only save and hope, then wait for somebody to report that a
+             * notification never arrived.
+             */
+            Action::make('sendTestEmail')
+                ->label('Send test email')
+                ->color('gray')
+                ->action(fn () => $this->sendTestEmail()),
         ];
     }
 }

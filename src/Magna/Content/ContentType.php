@@ -15,6 +15,20 @@ final class ContentType
         public readonly bool $localizable,
         public readonly bool $draftable,
         public readonly array $fields,
+        /**
+         * Hierarchical types get structural columns (parent_id, position,
+         * path) on their generated table; the path column is the joined
+         * ancestor slugs and drives nested URL resolution.
+         */
+        public readonly bool $hierarchical = false,
+        /**
+         * §C4 publishability boundary: whether this type's entries may be
+         * mounted on the public site at all (collection archive/single
+         * pages). Default OFF — a type opts into public rendering in its
+         * schema; nothing renders publicly by accident. Field-level
+         * exposure is a second, separate opt-in (publicOnFrontend).
+         */
+        public readonly bool $publiclyRenderable = false,
     ) {}
 
     /**
@@ -46,7 +60,7 @@ final class ContentType
             throw new SchemaException("Content type \"{$handle}\" \"fields\" must be an array.");
         }
 
-        $reserved = ['id', 'status', 'locale', 'published_at', 'unpublish_at', 'author_id', 'draft_of', 'created_at', 'updated_at'];
+        $reserved = ['id', 'status', 'locale', 'translation_group', 'published_at', 'unpublish_at', 'author_id', 'draft_of', 'created_at', 'updated_at', 'parent_id', 'position', 'path'];
 
         /** @var list<Field> $fields */
         $fields = [];
@@ -67,6 +81,8 @@ final class ContentType
             localizable: $localizable,
             draftable: $draftable,
             fields: $fields,
+            hierarchical: isset($data['hierarchical']) && (bool) $data['hierarchical'],
+            publiclyRenderable: isset($data['publiclyRenderable']) && (bool) $data['publiclyRenderable'],
         );
     }
 
@@ -174,6 +190,8 @@ final class ContentType
             'displayName' => $this->displayName,
             'localizable' => $this->localizable,
             'draftable' => $this->draftable,
+            'hierarchical' => $this->hierarchical,
+            'publiclyRenderable' => $this->publiclyRenderable,
             'fields' => array_map(fn (Field $f): array => $f->toArray(), $this->fields),
         ];
     }

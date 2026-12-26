@@ -6,11 +6,17 @@ namespace Magna\Admin\Pages;
 
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
+use Illuminate\Support\Facades\Gate;
 use Magna\AccountCentre\AccountCentreClient;
 use Magna\AccountCentre\AccountCentreSettings;
 use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
 use Magna\Licensing\LicenseClient;
 use Magna\Licensing\LicenseStore;
+use Magna\Licensing\SeatSummary;
+use Magna\Plugins\PluginRecord;
+use Magna\Themes\ThemeManager;
+use Magna\Updater\UpdateCheck;
+use Throwable;
 
 /**
  * This site's connection to a Magna Account (managemagna.jrstudios.dev) — not
@@ -47,13 +53,15 @@ class AccountCentrePage extends Page
     public function getViewData(): array
     {
         $settings = AccountCentreSettings::get();
+        $licenseClient = app(LicenseClient::class);
 
         $otherSites = [];
         if ($settings->connected && $settings->token !== null) {
-            $otherSites = array_values(array_filter(
-                app(AccountCentreClient::class)->sites($settings->token),
-                fn (array $s): bool => ! ($s['is_this_site'] ?? false),
-            ));
+            foreach (app(AccountCentreClient::class)->sites($settings->token) as $site) {
+                if (! $site['is_this_site']) {
+                    $otherSites[] = $site;
+                }
+            }
         }
 
         return [
@@ -62,11 +70,97 @@ class AccountCentrePage extends Page
             'accountEmail' => $settings->accountEmail,
             'connectedAt' => $settings->connectedAt,
             'otherSites' => $otherSites,
-            'licenses' => $settings->connected ? $this->licenses() : [],
+            'licenses' => $licenses = $settings->connected ? $this->licenses() : [],
+            // Plugins and themes as separate sections: one mixed table made
+            // a theme licence read as a plugin you could not find in the
+            // Plugins list. Empty groups are dropped, not rendered as bare
+            // headings.
+            'licenseGroups' => array_filter([
+                'Plugins' => array_values(array_filter($licenses, fn (array $l): bool => ($l['licensable_type'] ?? 'plugin') !== 'theme')),
+                'Themes' => array_values(array_filter($licenses, fn (array $l): bool => ($l['licensable_type'] ?? 'plugin') === 'theme')),
+            ], fn (array $group): bool => $group !== []),
             'localLicenses' => app(LicenseStore::class)->all(),
-            'panel' => $settings->connected ? app(LicenseClient::class)->panel() : null,
-            'invoices' => $settings->connected ? app(LicenseClient::class)->invoices() : [],
+            // Which installed products actually have a newer entitled version.
+            // Without this the row offered "Update" for every licence active
+            // here, and pressing it on an up-to-date plugin reported whatever
+            // the installer had to say about re-downloading the same version.
+            'productUpdates' => $this->availableProductUpdates(),
+            // Which products have files on this site right now. A licence row
+            // decides between "Update" and "Install here" with this — the seat
+            // being active on the marketplace says nothing about whether the
+            // plugin is still installed, because uninstalling does not release
+            // the seat.
+            'installedProducts' => $this->installedProductSlugs(),
+            'panel' => $settings->connected ? $licenseClient->panel() : null,
+            'invoices' => $settings->connected ? $licenseClient->invoices() : [],
         ];
+    }
+
+    /**
+     * Newer entitled versions of installed plugins and themes, keyed by
+     * product slug.
+     *
+     * Read from the update check the site already performs (daily, and from
+     * "Check for Updates"), so this page agrees with the Plugins and Themes
+     * pages instead of guessing. Licence-blocked versions are deliberately
+     * excluded: those cannot be downloaded, and offering an Update button for
+     * them would fail every time.
+     *
+     * @return array<string, string> slug => latest version
+     */
+    private function availableProductUpdates(): array
+    {
+        try {
+            $updates = UpdateCheck::query()
+                ->whereIn('type', ['plugin', 'theme'])
+                ->where('update_available', true)
+                ->whereNotNull('latest_version')
+                ->pluck('latest_version', 'slug')
+                ->all();
+
+            if ($updates === []) {
+                return [];
+            }
+
+            // Installed products only. The rows are written by the scheduled
+            // check-in and outlive an uninstall until the next one, and a
+            // licence row offering "Update" for a product with no files here
+            // can only produce an error after the click.
+            $installed = $this->installedProductSlugs();
+
+            $available = [];
+            foreach ($updates as $slug => $version) {
+                if (is_string($slug) && is_string($version) && in_array($slug, $installed, true)) {
+                    $available[$slug] = $version;
+                }
+            }
+
+            return $available;
+        } catch (Throwable) {
+            // Never let the update hint break the account page.
+            return [];
+        }
+    }
+
+    /** @return list<string> */
+    private function installedProductSlugs(): array
+    {
+        try {
+            $slugs = [];
+
+            foreach (PluginRecord::query()->pluck('name') as $name) {
+                if (is_string($name)) {
+                    $slugs[] = $name;
+                }
+            }
+
+            // Themes have no plugin record — their files on disk are the
+            // installed-here fact, so a theme licence can offer Update
+            // rather than "Install here" when the theme is present.
+            return array_merge($slugs, array_keys(app(ThemeManager::class)->installed()));
+        } catch (Throwable) {
+            return [];
+        }
     }
 
     /**
@@ -83,12 +177,13 @@ class AccountCentrePage extends Page
      */
     public function renew(int $licenseId): void
     {
-        abort_unless(auth()->user()?->can('licensing.manage') ?? false, 403);
+        Gate::authorize('licensing.manage');
 
         $product = null;
 
         foreach ($this->licenses() as $licence) {
-            if ((int) ($licence['id'] ?? 0) === $licenseId) {
+            $id = $licence['id'] ?? null;
+            if (is_numeric($id) && (int) $id === $licenseId) {
                 $product = is_string($licence['product_slug'] ?? null) ? $licence['product_slug'] : null;
                 break;
             }
@@ -110,7 +205,7 @@ class AccountCentrePage extends Page
      */
     public function cancelAutoRenew(int $subscriptionId): void
     {
-        abort_unless(auth()->user()?->can('licensing.manage') ?? false, 403);
+        Gate::authorize('licensing.manage');
 
         $result = app(LicenseClient::class)->cancelAutoRenew($subscriptionId);
 
@@ -147,7 +242,7 @@ class AccountCentrePage extends Page
             ->send();
 
         $url = static::getUrl();
-        $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 800)');
+        $this->replaceUrl($url, 800);
     }
 
     /**
@@ -160,6 +255,6 @@ class AccountCentrePage extends Page
      */
     private function licenses(): array
     {
-        return app(LicenseClient::class)->wallet() ?? [];
+        return SeatSummary::decorate(app(LicenseClient::class)->wallet() ?? []);
     }
 }

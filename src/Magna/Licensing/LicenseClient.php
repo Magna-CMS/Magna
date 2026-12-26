@@ -12,6 +12,7 @@ use Magna\AccountCentre\AccountCentreSettings;
 use Magna\MagnaServiceProvider;
 use Magna\Marketplace\Marketplace;
 use Magna\Support\InstallFingerprint;
+use Magna\Support\OriginResolver;
 use Throwable;
 
 /**
@@ -175,6 +176,19 @@ class LicenseClient
     }
 
     /**
+     * Claim a free theme into the connected account's wallet — a zero-cost
+     * lifetime licence, so it installs and updates through the same signed
+     * archive pipe as a paid one. Idempotent on the marketplace: claiming
+     * one already held returns that licence.
+     *
+     * @return array<string, mixed> ok/error/message plus the reply's `license`
+     */
+    public function claimFree(string $productSlug): array
+    {
+        return $this->postAccountPassthrough('/account/products/'.$productSlug.'/claim', []);
+    }
+
+    /**
      * POST to an account endpoint and normalise the reply.
      *
      * Unlike the signed licence calls, these carry a human-facing outcome:
@@ -313,10 +327,7 @@ class LicenseClient
      */
     public function confirmCheckout(int $orderId, string $paymentId, string $signature): array
     {
-        return $this->postAccountPassthrough('/checkout/'.$orderId.'/confirm', [
-            'razorpay_payment_id' => $paymentId,
-            'razorpay_signature' => $signature,
-        ]);
+        return $this->confirmAt('/checkout/'.$orderId.'/confirm', $paymentId, $signature);
     }
 
     /**
@@ -326,16 +337,7 @@ class LicenseClient
      */
     public function orderStatus(int $orderId): ?array
     {
-        $json = $this->json($this->accountRequest()?->get(Marketplace::API_BASE.'/checkout/'.$orderId));
-
-        if (! is_string($json['status'] ?? null)) {
-            return null;
-        }
-
-        return [
-            'status' => $json['status'],
-            'license_id' => is_numeric($json['license_id'] ?? null) ? (int) $json['license_id'] : null,
-        ];
+        return $this->settlementStatusAt('/checkout/'.$orderId);
     }
 
     /**
@@ -347,10 +349,7 @@ class LicenseClient
      */
     public function confirmSubscriptionCheckout(int $subscriptionId, string $paymentId, string $signature): array
     {
-        return $this->postAccountPassthrough('/checkout/subscription/'.$subscriptionId.'/confirm', [
-            'razorpay_payment_id' => $paymentId,
-            'razorpay_signature' => $signature,
-        ]);
+        return $this->confirmAt('/checkout/subscription/'.$subscriptionId.'/confirm', $paymentId, $signature);
     }
 
     /**
@@ -360,7 +359,18 @@ class LicenseClient
      */
     public function subscriptionStatus(int $subscriptionId): ?array
     {
-        $json = $this->json($this->accountRequest()?->get(Marketplace::API_BASE.'/checkout/subscription/'.$subscriptionId));
+        return $this->settlementStatusAt('/checkout/subscription/'.$subscriptionId);
+    }
+
+    /**
+     * The one shape both settlement polls share — order and subscription
+     * were byte-identical apart from the path segment.
+     *
+     * @return array{status: string, license_id: ?int}|null null when unreachable
+     */
+    private function settlementStatusAt(string $path): ?array
+    {
+        $json = $this->json($this->accountRequest()?->get(Marketplace::API_BASE.$path));
 
         if (! is_string($json['status'] ?? null)) {
             return null;
@@ -370,6 +380,20 @@ class LicenseClient
             'status' => $json['status'],
             'license_id' => is_numeric($json['license_id'] ?? null) ? (int) $json['license_id'] : null,
         ];
+    }
+
+    /**
+     * The one shape both widget-report confirms share; courtesy-only
+     * semantics per the public methods above.
+     *
+     * @return array<string, mixed> the marketplace's reply plus `ok`, `error` and `message`
+     */
+    private function confirmAt(string $path, string $paymentId, string $signature): array
+    {
+        return $this->postAccountPassthrough($path, [
+            'razorpay_payment_id' => $paymentId,
+            'razorpay_signature' => $signature,
+        ]);
     }
 
     /**
@@ -388,6 +412,10 @@ class LicenseClient
      * token plus a download grant, in one signed response.
      *
      * @return array<string, mixed>|null verified payload
+     *
+     * @throws \RuntimeException when the server refused and explained why —
+     *                           a full licence names the domains holding its
+     *                           seats, and that belongs in front of the admin
      */
     public function install(int $licenseId): ?array
     {
@@ -396,7 +424,7 @@ class LicenseClient
             ['core_version' => MagnaServiceProvider::VERSION],
         );
 
-        return $this->signed($response);
+        return SignedResponse::open($response);
     }
 
     /**
@@ -406,11 +434,9 @@ class LicenseClient
      */
     public function activate(string $key): ?array
     {
-        $domain = config('app.url');
-
-        return $this->signed($this->post('/license/activate', [
+        return SignedResponse::open($this->post('/license/activate', [
             'key' => $key,
-            'domain' => is_string($domain) ? $domain : '',
+            'domain' => OriginResolver::configuredHost() ?? '',
             'fingerprint' => InstallFingerprint::derive(),
             'core_version' => MagnaServiceProvider::VERSION,
         ]));
@@ -419,29 +445,14 @@ class LicenseClient
     /**
      * The ~daily phone-home. Null means "could not confirm", not "invalid".
      *
+     * Callers that must tell those two apart use TokenVerifier directly —
+     * the guard's self-repair depends on the difference.
+     *
      * @return array<string, mixed>|null verified payload
      */
     public function verify(string $token): ?array
     {
-        return $this->signed($this->post('/license/verify', [
-            'token' => $token,
-            'fingerprint' => InstallFingerprint::derive(),
-        ]));
-    }
-
-    /**
-     * Trade an activation token for a short-lived, single-use download grant.
-     *
-     * @return array<array-key, mixed>|null
-     */
-    public function downloadUrl(string $token): ?array
-    {
-        $payload = $this->signed($this->post('/license/download-url', [
-            'token' => $token,
-            'fingerprint' => InstallFingerprint::derive(),
-        ]));
-
-        return is_array($payload['download'] ?? null) ? $payload['download'] : null;
+        return (new TokenVerifier)->outcome($token)->payload;
     }
 
     /** Release this site's seat on a licence. */
@@ -451,6 +462,9 @@ class LicenseClient
 
         return $response?->successful() ?? false;
     }
+
+    // deactivateSite() is deliberately gone, with the admin's release
+    // actions: seats are managed on the marketplace, never from a site.
 
     /**
      * Short-lived cache for the three calls that render the Magna Account
@@ -541,19 +555,6 @@ class LicenseClient
         } catch (Throwable) {
             return null;
         }
-    }
-
-    /**
-     * Open a signed envelope. A failed signature is indistinguishable from
-     * an outage on purpose — see the class docblock.
-     *
-     * @return array<string, mixed>|null
-     */
-    private function signed(?Response $response): ?array
-    {
-        $json = $this->json($response);
-
-        return $json === [] ? null : SignedPayload::open($json);
     }
 
     /** @return array<string, mixed> */

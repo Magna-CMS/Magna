@@ -57,6 +57,7 @@ Route::middleware('magna.api:management')->prefix('manage')->group(function (): 
     Route::get('/webhooks/{webhook}', [WebhookController::class, 'show']);
     Route::put('/webhooks/{webhook}', [WebhookController::class, 'update']);
     Route::delete('/webhooks/{webhook}', [WebhookController::class, 'destroy']);
+    Route::post('/webhooks/{webhook}/rotate-secret', [WebhookController::class, 'rotateSecret']);
     Route::get('/webhooks/{webhook}/deliveries', [WebhookDeliveryController::class, 'index']);
     Route::post('/webhooks/{webhook}/deliveries/{delivery}/retry', [WebhookDeliveryController::class, 'retry']);
 });

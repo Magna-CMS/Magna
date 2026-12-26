@@ -18,6 +18,15 @@ final class Marketplace
     /** Base URL of the marketplace catalog API (v1). */
     public const API_BASE = self::WEB_BASE.'/api/v1';
 
+    /**
+     * Public storefront origin — where people browse and buy products.
+     *
+     * Distinct from WEB_BASE on purpose: the marketplace server is a headless
+     * backend, and every browser-facing product URL lives on the public site.
+     * The storefront serves a product at /store/{vendor}/{package}.
+     */
+    public const STORE_BASE = 'https://magna.jrstudios.dev/store';
+
     /** How long a catalog response is cached, in seconds. */
     public const CACHE_TTL = 3600;
 
@@ -35,8 +44,13 @@ final class Marketplace
      * could point this at their own key could mint "valid" licence responses
      * locally. The private half lives only on the marketplace server
      * (MARKETPLACE_LICENSE_SIGNING_SECRET).
+     *
+     * Rotating this is a breaking change for every install already running:
+     * a site holding the previous key rejects every response signed by the new
+     * private half, so it must take a core update carrying this value before
+     * the marketplace starts using the new pair.
      */
-    public const LICENSE_PUBLIC_KEY = 'ogqnrv36ejgQZm14T+TrEyiDzG2oGOOjxXRpoVJIcRg=';
+    public const LICENSE_PUBLIC_KEY = 'vyc/PzRWDethd0Wgpu8UBV/nhQzyDJCkrW+/ivb8Fpw=';
 
     /** Ed25519 public keys are exactly 32 bytes once base64-decoded. */
     private const LICENSE_PUBLIC_KEY_BYTES = 32;

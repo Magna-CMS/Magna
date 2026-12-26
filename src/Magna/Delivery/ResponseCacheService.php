@@ -104,10 +104,31 @@ final class ResponseCacheService
      * Store a response body tagged with the global + type tags.
      * Also writes a separate untagged grace copy for stampede serving.
      */
-    public function put(string $cacheKey, string $body, string $typeHandle): void
+    public function put(string $cacheKey, string $body, string $typeHandle, ?string $surrogateKeys = null): void
     {
         $this->cache->put($cacheKey, $body, self::TTL, $this->tagsFor($typeHandle));
         Cache::put($cacheKey.':grace', $body, self::GRACE_TTL);
+
+        if ($surrogateKeys !== null) {
+            $this->cache->put($cacheKey.':keys', $surrogateKeys, self::TTL, $this->tagsFor($typeHandle));
+            Cache::put($cacheKey.':grace:keys', $surrogateKeys, self::GRACE_TTL);
+        }
+    }
+
+    /** The Surrogate-Key header value stored with a cached body, if any. */
+    public function getKeys(string $cacheKey, string $typeHandle): ?string
+    {
+        $value = $this->cache->get($cacheKey.':keys', $this->tagsFor($typeHandle));
+
+        return is_string($value) ? $value : null;
+    }
+
+    /** The Surrogate-Key header value stored with the stale grace copy, if any. */
+    public function getStaleKeys(string $cacheKey): ?string
+    {
+        $value = Cache::get($cacheKey.':grace:keys');
+
+        return is_string($value) ? $value : null;
     }
 
     /**

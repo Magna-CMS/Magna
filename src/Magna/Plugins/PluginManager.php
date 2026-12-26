@@ -5,22 +5,16 @@ declare(strict_types=1);
 namespace Magna\Plugins;
 
 use Illuminate\Contracts\Foundation\Application;
-use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
-use Magna\Blocks\BlockRegistry;
-use Magna\Content\SchemaRegistry;
-use Magna\Contracts\DecoratesDeliveryResponse;
-use Magna\Contracts\ExtendsEntryForm;
-use Magna\Contracts\RegistersAdminNavigation;
-use Magna\Contracts\RegistersBlocks;
 use Magna\Licensing\LicenseGate;
 use Magna\MagnaServiceProvider;
 use Magna\Plugins\Exceptions\DependencyException;
 use Magna\Plugins\Exceptions\PluginCompatibilityException;
 use Magna\Plugins\Exceptions\PluginNotFoundException;
+use Magna\Updater\UpdateCheck;
 use Throwable;
 
 class PluginManager
@@ -37,6 +31,13 @@ class PluginManager
         private readonly DependencyResolver $dependencies,
         private readonly PluginCommandRegistrar $commandRegistrar,
         private readonly PluginAutoloader $autoloader,
+        private readonly PluginFileRemover $fileRemover,
+        private readonly PluginMigrator $migrator,
+        private readonly PluginRegistry $registry,
+        private readonly PluginContractWirer $contractWirer,
+        private readonly PluginSettingsPurger $settingsPurger,
+        private readonly PluginCacheInvalidator $cacheInvalidator,
+        private readonly PluginBootOrder $bootOrder,
     ) {}
 
     /**
@@ -62,19 +63,17 @@ class PluginManager
         // plugins table still says enabled. LicenseEnforcer normally disables
         // it at the next verify, but this check closes the window in between
         // — and the window that opens if someone flips `enabled` back on by
-        // hand. Cache-only and offline-safe by contract (see LicenseGate);
-        // a plugin with no licence entry, which is every free plugin, is
-        // never affected.
+        // hand. Cache-only and offline-safe by contract (see LicenseGate).
+        // A free plugin has no licence entry and is never affected; a plugin
+        // that arrived through the licensed download path is, because for it
+        // "no entry" means the licence is gone rather than never needed.
         $records = $records->reject(
-            fn (PluginRecord $record): bool => app(LicenseGate::class)->isLocked($record->name)
+            fn (PluginRecord $record): bool => app(LicenseGate::class)
+                ->refusesBoot($record->name, (bool) $record->requires_license)
         );
 
-        // Register/boot in dependency order (a plugin's dependencies boot first).
-        // enable() already validates the graph, so a failure here means on-disk
-        // state drifted (e.g. a dependency was disabled) — fall back to a stable
-        // name order rather than bricking the panel, and let the per-plugin
-        // guards below auto-disable anything that then fails to boot.
-        $order = $this->resolveBootOrder($records);
+        // Register/boot in dependency order; never refuses — see PluginBootOrder.
+        $order = $this->bootOrder->resolve($records);
 
         // First pass — register() on every plugin (so container bindings are in place for boot()).
         // A plugin whose files were deleted after installation must not crash the entire CMS.
@@ -96,8 +95,25 @@ class PluginManager
                 $plugin->register();
                 $this->booted[$record->name] = $plugin;
             } catch (Throwable $e) {
+                // Mid-update (maintenance mode) the vendor autoload map is
+                // being swapped under this request — skip the "missing" plugin
+                // for this request instead of disabling it.
+                if ($this->app->isDownForMaintenance()) {
+                    Log::warning("Plugin [{$record->name}] skipped this request (maintenance mode, likely mid-update): {$e->getMessage()}");
+
+                    continue;
+                }
+
                 $record->update(['enabled' => false, 'disabled_at' => now()]);
-                logger()->error("Plugin [{$record->name}] auto-disabled: class or files missing. {$e->getMessage()}");
+                Log::error("Plugin [{$record->name}] auto-disabled: class or files missing. {$e->getMessage()}");
+
+                // A cached Filament panel still advertises this plugin's pages
+                // and widgets, but its routes will never register now — every
+                // cached nav item or dashboard widget that calls getUrl()
+                // throws RouteNotFoundException and takes the whole panel down
+                // with it. Manual disable() clears the cache; the automatic
+                // path must too.
+                $this->cacheInvalidator->invalidate();
             }
         }
 
@@ -109,7 +125,12 @@ class PluginManager
                 $this->routes->registerPermissions($plugin->getManifest());
             } catch (Throwable $e) {
                 unset($this->booted[$name]);
-                logger()->error("Plugin [{$name}] auto-disabled during boot: {$e->getMessage()}");
+                Log::error("Plugin [{$name}] auto-disabled during boot: {$e->getMessage()}");
+
+                // Same stale-cache hazard as the register() pass: the plugin's
+                // panel components may be cached but its routes are not
+                // registered this request.
+                $this->cacheInvalidator->invalidate();
             }
         }
 
@@ -127,17 +148,7 @@ class PluginManager
      */
     public function enable(string $name): void
     {
-        $info = $this->discovery->find($name);
-        if ($info === null) {
-            throw new PluginNotFoundException($name);
-        }
-
-        if (! $info->manifest->isCompatibleWith(MagnaServiceProvider::VERSION)) {
-            throw new PluginCompatibilityException(
-                "Plugin [{$name}] requires magna {$info->manifest->magnaCompat} "
-                .'but the installed core is '.MagnaServiceProvider::VERSION.'.'
-            );
-        }
+        $info = $this->resolveInstallable($name);
 
         // Required plugins must be enabled and version-compatible, and nothing
         // enabled may conflict with this one. Throws DependencyException with a
@@ -149,18 +160,22 @@ class PluginManager
         // entry class to autoload in *this* request.
         $this->autoloader->register($info->basePath);
 
-        $this->runMigrations($info->basePath);
+        $this->migrator->run($info->basePath);
 
-        // Stage 11 (S11-03): the PluginRecord write, permission
-        // registration, and content-type persistence are dependent DML
-        // steps — if the last one (persistPluginContentTypes) throws, the
+        // Stage 11 (S11-03): the PluginRecord write and permission
+        // registration are dependent DML steps — if a later one throws, the
         // earlier ones were previously left committed, so the plugin would
-        // show as "enabled" in the admin list while missing the content
-        // types it's supposed to provide, with no clean way to recover
-        // short of manual DB surgery. runMigrations() is DDL and stays
-        // outside — MySQL auto-commits DDL regardless, so wrapping it
-        // would only be misleading (same caveat already accepted in
-        // SchemaSyncer for the same reason).
+        // show as "enabled" in the admin list while missing what it is
+        // supposed to provide, with no clean way to recover short of manual
+        // DB surgery.
+        //
+        // Only DML belongs in here. MySQL commits implicitly on DDL, so a
+        // single CREATE TABLE inside this closure ends the transaction and
+        // the commit that follows throws "There is no active transaction" —
+        // reported to the operator as a failed enable, on an enable that
+        // actually worked. The migrator was already kept outside for that
+        // reason; the content-type tables now are too, in
+        // activateContentTypes().
         $plugin = DB::transaction(function () use ($name, $info): Plugin {
             $record = PluginRecord::updateOrCreate(
                 ['name' => $name],
@@ -181,19 +196,51 @@ class PluginManager
             return $plugin;
         });
 
+        // After the transaction, because creating a content type is DDL — see
+        // activateContentTypes().
+        $this->activateContentTypes($plugin);
+
         $this->booted[$name] = $plugin;
 
         // Enabling a plugin adds resources/pages/widgets to the admin panel. If the
         // Filament component cache is warm it would hide them, so invalidate it.
-        $this->invalidateAdminPanelCache();
+        $this->cacheInvalidator->afterEnable();
 
         $this->commandRegistrar->register($plugin);
+    }
+
+    /**
+     * The plugin a lifecycle operation may act on: discovered on disk, or —
+     * failing that — already recorded. A plugin already recorded is
+     * installed, whatever discovery can currently see: licensed installs
+     * write into plugins-dev/, which discoverFromDev() skips outright in
+     * production and otherwise only reads when the directory is a wired
+     * Composer path repository — so enabling one answered "Plugin [x] was
+     * not found. Run `composer require x` first." for files sitting on
+     * disk. The record carries the manifest and base path this needs;
+     * nothing has to be rediscovered to use them.
+     *
+     * @throws PluginNotFoundException
+     * @throws PluginCompatibilityException
+     */
+    private function resolveInstallable(string $name): PluginInfo
+    {
+        $info = $this->discovery->find($name) ?? $this->registry->find($name);
+
+        if ($info === null) {
+            throw new PluginNotFoundException($name);
+        }
+
+        PluginCompatibilityCheck::assertCompatible($info->manifest, MagnaServiceProvider::VERSION);
+
+        return $info;
     }
 
     /**
      * Disable a plugin (data is preserved; no DB drops).
      *
      * @throws PluginNotFoundException
+     * @throws DependencyException when another enabled plugin still requires this one
      */
     public function disable(string $name): void
     {
@@ -218,20 +265,30 @@ class PluginManager
             $this->booted[$name]->disable();
             unset($this->booted[$name]);
         } else {
-            $plugin = $this->instantiate($record->manifest, $record->base_path);
-            $plugin->disable();
+            try {
+                $plugin = $this->instantiate($record->manifest, $record->base_path);
+                $plugin->disable();
+            } catch (Throwable $e) {
+                // The disable() hook is a courtesy to the plugin; the record
+                // update below is the actual disable. When the entry class is
+                // gone (files deleted, or a broken upload that never wrote
+                // them), refusing here made uninstall() throw too — leaving
+                // the wreckage impossible to remove from the admin panel at
+                // all, the one place the error told people to use.
+                Log::warning("Plugin [{$name}] disabled without running its disable() hook: {$e->getMessage()}");
+            }
         }
 
         // A disabled plugin must not leave its content types active — otherwise
         // SchemaRegistry::loadFromDatabase() keeps re-registering them and their
         // admin navigation lingers. Data tables are preserved (disable never
         // destroys data); re-enable restores the content_types records.
-        $this->contentTypes->deregister($record, dropTables: false);
+        $this->contentTypes->deregister($record);
 
         $record->update(['enabled' => false, 'disabled_at' => now()]);
 
         // Its admin resources/pages/widgets are gone now — drop any stale panel cache.
-        $this->invalidateAdminPanelCache();
+        $this->cacheInvalidator->invalidate();
     }
 
     /**
@@ -239,7 +296,7 @@ class PluginManager
      *
      * @throws PluginNotFoundException
      */
-    public function uninstall(string $name, bool $purge = false): void
+    public function uninstall(string $name, bool $purge = false, bool $removeFiles = false): void
     {
         /** @var PluginRecord|null $record */
         $record = PluginRecord::query()->where('name', $name)->first();
@@ -254,16 +311,33 @@ class PluginManager
         // Remove the plugin's content types. Without --purge the entries data
         // tables are kept (data preserved); with --purge they are dropped along
         // with any tables the manifest declares.
-        // Stage 11 (S11-03): deregisterContentTypes (DML) and the final
-        // record delete (DML) wrapped together — if the delete failed
-        // after purge() already dropped tables (DDL, can't be transactional
-        // on MySQL either way), the PluginRecord would otherwise survive
-        // pointing at tables that no longer exist.
+        //
+        // Stage 11 (S11-03) wrapped the row work and the final record delete
+        // together, so a failed delete could not leave a PluginRecord pointing
+        // at tables that had already been dropped. That intent stands; what
+        // changed is that the drops no longer happen inside the transaction.
+        // MySQL commits an open transaction the instant it sees DDL, so the
+        // drops ended it under everything that followed and the commit then
+        // failed with "There is no active transaction" — every --purge on
+        // MySQL did its work and reported a failure.
+        //
+        // Every row write goes first, in one transaction. The drops follow it,
+        // and the asymmetry is deliberate: a drop that fails after the commit
+        // leaves an orphaned table, which is inert and can be dropped by hand,
+        // while the reverse — records gone, tables still referenced — is the
+        // state S11-03 was written to prevent, and this ordering makes it
+        // unreachable rather than merely unlikely.
         DB::transaction(function () use ($record, $purge): void {
-            $this->contentTypes->deregister($record, dropTables: $purge);
+            $this->contentTypes->deregister($record);
 
             if ($purge) {
-                $this->contentTypes->purge($record);
+                // The plugin's own tables are about to go; its settings live in
+                // core's shared `settings` table keyed by group and would
+                // otherwise be orphaned — including any encrypted secrets.
+                // Remove the groups the manifest declares under
+                // uninstall.settingsGroups (core groups are refused
+                // defensively).
+                $this->settingsPurger->purge($record);
                 // Dropping a plugin's tables while leaving its rows in the
                 // migrations ledger makes the purge irreversible in the worst
                 // way: enable() re-runs migrate, every migration is already
@@ -271,13 +345,42 @@ class PluginManager
                 // plugin can never be installed again on this database. Forget
                 // the ledger entries too, so a purge really does return the
                 // plugin to "never installed".
-                $this->forgetMigrations($record->base_path);
+                $this->migrator->forget($record->base_path);
             }
 
             $record->delete();
         });
 
-        $this->invalidateAdminPanelCache();
+        // DDL, and therefore outside the transaction — see above. $record is
+        // deleted but still in memory, which is all these need: both read the
+        // manifest and base path off the object to work out what they own.
+        if ($purge) {
+            $this->contentTypes->dropEntryTables($record);
+            $this->contentTypes->purge($record);
+        }
+
+        // The update-check row must not outlive the plugin: the dashboard badge
+        // and the Account Centre licences card both read it, so an uninstalled
+        // plugin kept advertising "Update to X" — a button that could only ever
+        // fail, there being nothing here to update. After the transaction on
+        // purpose: if the uninstall rolled back, the hint is still true.
+        UpdateCheck::query()->where('type', 'plugin')->where('slug', $name)->delete();
+
+        // Outside the transaction: filesystem work cannot be rolled back, so
+        // it must not run where a later DB failure would imply it had been.
+        //
+        // Deleting the files is what makes an uninstall stick — without it the
+        // record went, the files stayed, and the next syncDiscovered() (which
+        // the Plugins page calls on every load) re-created the row from those
+        // files. Opt-in rather than automatic: this is a recursive delete
+        // against a path derived from a package name, and every caller that
+        // only wants the record gone should not have to know that.
+        if ($removeFiles) {
+            $this->fileRemover->remove($name);
+            $this->discovery->reset();
+        }
+
+        $this->cacheInvalidator->invalidate();
     }
 
     /**
@@ -294,32 +397,30 @@ class PluginManager
         $plugin->boot();
         $this->routes->loadRoutes($plugin);
         $this->routes->registerPermissions($manifest);
-        $this->dispatchContractsFor($plugin);
-        $this->contentTypes->syncSchemas($plugin);
-        $this->contentTypes->persist($plugin);
+        $this->contractWirer->wire($plugin);
     }
 
     /**
-     * Drop Filament's cached component manifest so a plugin's admin resources,
-     * pages, and widgets are re-discovered on the next request. Without this, a
-     * warm cache (from `filament:cache-components`, common in production) keeps
-     * serving the panel surface from before the plugin changed — the new pages
-     * and settings simply never appear. Best-effort: a caching failure must never
-     * block enabling/disabling a plugin.
+     * The content-type half of activation, kept out of the transaction.
+     *
+     * `syncSchemas()` creates the `magna_entries_*` tables, and MySQL commits
+     * implicitly on DDL. Run inside a transaction, the first table a plugin
+     * creates ends it — and the commit that followed then failed with
+     * "There is no active transaction", reported to the operator as
+     * "Failed to enable plugin" even though everything had in fact been
+     * written. That is the same caveat the migrator is already kept outside
+     * for; this step was simply missed.
+     *
+     * `persist()` is ordinary DML and keeps its own transaction, so the
+     * content_types rows still land together or not at all.
      */
-    private function invalidateAdminPanelCache(): void
+    private function activateContentTypes(Plugin $plugin): void
     {
-        try {
-            $cached = $this->app->bootstrapPath('cache/filament');
+        $this->contentTypes->syncSchemas($plugin);
 
-            // Only bother when a panel manifest was actually cached.
-            $manifests = glob($cached.'/panels/*.php');
-            if (is_array($manifests) && $manifests !== []) {
-                Artisan::call('filament:clear-cached-components');
-            }
-        } catch (Throwable) {
-            // No Filament cache command available, or nothing to clear — ignore.
-        }
+        DB::transaction(function () use ($plugin): void {
+            $this->contentTypes->persist($plugin);
+        });
     }
 
     /**
@@ -339,48 +440,13 @@ class PluginManager
     }
 
     /**
-     * Ensure every discovered plugin has a row in the `plugins` table so it
-     * shows up in the admin plugin list. Plugins that ship pre-bundled in
-     * vendor/ (installed as Composer dependencies) are discoverable but never went
-     * through the install flow that writes a PluginRecord, so without this
-     * they are invisible and can never be enabled. New rows are created
-     * DISABLED — a bundled plugin still requires an explicit, deliberate
-     * enable (it runs with full application access). Existing rows are left
-     * untouched: enabled state, timestamps, and version are never overwritten
-     * here.
+     * Delegates to PluginRegistry. Kept on the manager because it is public API
+     * — the Core Plugin Manager and the licensed installer both call it, and
+     * neither should have to know which collaborator owns the table.
      */
     public function syncDiscovered(): void
     {
-        if (! Schema::hasTable('plugins')) {
-            return;
-        }
-
-        $existing = PluginRecord::query()->pluck('name')->all();
-
-        foreach ($this->discovery->discover() as $info) {
-            if (in_array($info->manifest->name, $existing, true)) {
-                continue;
-            }
-
-            // firstOrCreate + swallowing a duplicate-key race keeps this safe
-            // when two admin page loads hit it concurrently (the `name` column
-            // is unique): the loser simply no-ops instead of 500ing. Existing
-            // rows are never touched, so an enabled plugin is never re-disabled.
-            try {
-                PluginRecord::firstOrCreate(
-                    ['name' => $info->manifest->name],
-                    [
-                        'display_name' => $info->manifest->displayName,
-                        'version' => $info->manifest->version,
-                        'enabled' => false,
-                        'base_path' => $info->basePath,
-                        'manifest' => $info->manifest->toArray(),
-                    ],
-                );
-            } catch (UniqueConstraintViolationException) {
-                // Created concurrently by another request — nothing to do.
-            }
-        }
+        $this->registry->syncDiscovered();
     }
 
     /**
@@ -410,44 +476,6 @@ class PluginManager
     }
 
     /**
-     * Determine the deterministic boot order for the enabled records. Falls back
-     * to a stable name order (and logs) if the on-disk graph can't be resolved,
-     * so a drifted dependency never prevents the panel from booting.
-     *
-     * @param  Collection<string, PluginRecord>  $records
-     * @return list<string>
-     */
-    private function resolveBootOrder(Collection $records): array
-    {
-        $manifests = [];
-        foreach ($records as $name => $record) {
-            try {
-                $manifests[$name] = Manifest::fromArray($record->manifest);
-            } catch (Throwable) {
-                // Skip — the register() pass will auto-disable it below.
-            }
-        }
-
-        try {
-            $order = $this->dependencies->resolveBootOrder($manifests);
-        } catch (DependencyException $e) {
-            logger()->error('Plugin dependency resolution failed; booting in name order. '.$e->getMessage());
-            $order = array_keys($manifests);
-            sort($order);
-        }
-
-        // Append any record whose manifest failed to parse so the register()
-        // pass still runs (and auto-disables it).
-        foreach ($records as $name => $record) {
-            if (! in_array($name, $order, true)) {
-                $order[] = $name;
-            }
-        }
-
-        return $order;
-    }
-
-    /**
      * @param  array<string, mixed>  $manifest
      *
      * @throws PluginNotFoundException if the entry class cannot be autoloaded
@@ -456,7 +484,6 @@ class PluginManager
     {
         $manifestObj = Manifest::fromArray($manifest);
         $class = $manifestObj->entryClass;
-
         if (! class_exists($class)) {
             throw new \RuntimeException(
                 "Plugin entry class [{$class}] does not exist. "
@@ -472,120 +499,16 @@ class PluginManager
         ]);
     }
 
-    /**
-     * Remove a purged plugin's migrations from the ledger.
-     *
-     * Names come from the plugin's own migrations directory, so only files
-     * that physically belong to it can be forgotten — core's ledger rows are
-     * never touched, even if the plugin's tables happen to share a prefix.
-     *
-     * Laravel records migrations by bare filename, so two plugins shipping an
-     * identically-named migration file would collide here. Timestamp prefixes
-     * make that vanishingly unlikely, and the alternative (recording paths)
-     * would mean diverging from the framework's own schema.
-     */
-    private function forgetMigrations(string $basePath): void
-    {
-        $migrationsPath = $basePath.'/database/migrations';
-
-        if (! is_dir($migrationsPath) || ! Schema::hasTable('migrations')) {
-            return;
-        }
-
-        $names = array_map(
-            static fn (string $file): string => basename($file, '.php'),
-            glob($migrationsPath.'/*.php') ?: [],
-        );
-
-        if ($names === []) {
-            return;
-        }
-
-        DB::table('migrations')->whereIn('migration', $names)->delete();
-    }
-
-    private function runMigrations(string $basePath): void
-    {
-        $migrationsPath = $basePath.'/database/migrations';
-        if (! is_dir($migrationsPath)) {
-            return;
-        }
-
-        Artisan::call('migrate', [
-            '--path' => $migrationsPath,
-            '--realpath' => true,
-            '--force' => true,
-        ]);
-    }
-
     private function dispatchContracts(): void
     {
         foreach ($this->booted as $name => $plugin) {
             try {
-                $this->dispatchContractsFor($plugin);
+                $this->contractWirer->wire($plugin);
             } catch (Throwable $e) {
                 // A plugin whose nav/schema registration threw must not block the panel.
                 unset($this->booted[$name]);
-                logger()->error("Plugin [{$name}] removed after contract dispatch failed: {$e->getMessage()}");
+                Log::error("Plugin [{$name}] removed after contract dispatch failed: {$e->getMessage()}");
             }
         }
-    }
-
-    private function dispatchContractsFor(Plugin $plugin): void
-    {
-        if ($plugin instanceof RegistersAdminNavigation) {
-            $this->app->instance(
-                'magna.nav.'.$plugin->getManifest()->name,
-                $plugin->adminNavigation(),
-            );
-        }
-
-        // Load plugin content type schemas from schemas/ directory.
-        $schemasDir = $plugin->getBasePath().'/schemas';
-        if (is_dir($schemasDir)) {
-            /** @var SchemaRegistry $schemaRegistry */
-            $schemaRegistry = $this->app->make(SchemaRegistry::class);
-            $schemaRegistry->loadFromDirectory($schemasDir);
-        }
-
-        // Wire RegistersBlocks: load plugin block definitions into the BlockRegistry.
-        if ($plugin instanceof RegistersBlocks) {
-            /** @var BlockRegistry $blockRegistry */
-            $blockRegistry = $this->app->make(BlockRegistry::class);
-            foreach ($plugin->blocks() as $definition) {
-                $blockRegistry->register($definition);
-            }
-        }
-
-        // Wire ExtendsEntryForm: accumulate plugins in the container so the
-        // Filament admin EntryResource (Magna\Admin\Resources\EntryResource)
-        // can merge their form components.
-        if ($plugin instanceof ExtendsEntryForm) {
-            /** @var list<ExtendsEntryForm> $current */
-            $current = $this->app->bound('magna.entry_form_plugins')
-                ? $this->app->make('magna.entry_form_plugins')
-                : [];
-            $current[] = $plugin;
-            $this->app->instance('magna.entry_form_plugins', $current);
-        }
-
-        // Wire DecoratesDeliveryResponse: accumulate plugins in the container so
-        // EntryTransformer can inject their data into delivery API responses.
-        if ($plugin instanceof DecoratesDeliveryResponse) {
-            /** @var list<DecoratesDeliveryResponse> $current */
-            $current = $this->app->bound('magna.delivery_decorators')
-                ? $this->app->make('magna.delivery_decorators')
-                : [];
-            $current[] = $plugin;
-            $this->app->instance('magna.delivery_decorators', $current);
-        }
-
-        // The remaining capability contracts are dispatched where their target
-        // surface is actually built, not here:
-        //   - RegistersDashboardWidgets / RegistersSettingsPages → the Filament
-        //     panel in AdminServiceProvider + AdminPanelProvider.
-        //   - RegistersWebhookEvents → WebhookServiceProvider (event registry).
-        // dispatchContractsFor() only wires the container-backed contracts
-        // (navigation, blocks, entry-form extensions, delivery decorators).
     }
 }

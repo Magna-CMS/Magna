@@ -23,7 +23,6 @@ return [
         'api/v1/content/*',
         'api/v1/health',
         'api/v1/openapi.json',
-        'api/v1/preview/tokens',
     ],
 
     'allowed_methods' => ['GET', 'HEAD', 'OPTIONS'],
@@ -34,6 +33,9 @@ return [
 
     'allowed_origins_patterns' => [],
 
+    // The X-Magna-Key / X-Magna-Secret pair (ApiKeyMiddleware) is server-to-server
+    // only and intentionally not allowed cross-origin: a secret must never ship to a
+    // browser. Browser clients authenticate with bearer tokens (Authorization).
     'allowed_headers' => [
         'Authorization',
         'Content-Type',

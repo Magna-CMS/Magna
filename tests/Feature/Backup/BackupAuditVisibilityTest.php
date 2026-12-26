@@ -25,12 +25,12 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    Storage::disk('public')->deleteDirectory((string) config('backup.backup.name'));
+    Storage::disk('magna_backups')->deleteDirectory((string) config('backup.backup.name'));
 });
 
 it('shows a completed backup run in the Audit Log admin UI, not just the table', function (): void {
     $settings = BackupSettings::get();
-    $settings->disk = 'public';
+    $settings->disk = 'server';
     $settings->include_database = false;
     $settings->include_files = false;
     $settings->include_config = true;

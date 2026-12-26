@@ -43,6 +43,27 @@ final class PluginListing
         public readonly bool $trialEnabled = false,
         public readonly ?int $trialDays = null,
         public readonly int $seatLimit = 1,
+        // Publisher trust, as the marketplace records it. `official` means the
+        // registry itself vouches for the developer account that published this
+        // (Magna's own team, or whoever runs the registry a site is pointed at);
+        // `verified` is the weaker "identity checked" badge. Both default to
+        // false, so a catalog that predates the field — or a registry that
+        // simply doesn't grant badges — reads as an ordinary third-party
+        // listing rather than claiming trust it never asserted.
+        public readonly bool $official = false,
+        public readonly bool $verified = false,
+        // A free theme or free hosted-zip plugin the account can claim and
+        // install right now. Null when the marketplace predates the field
+        // (and so has no claim endpoint) — "unknown", never read as yes.
+        public readonly ?bool $claimable = null,
+        // composer | hosted_zip — how the bytes reach a site. A hosted-zip
+        // product lives on the hub, not on Packagist, so Composer must never
+        // be asked to install it. Defaults to composer for marketplaces that
+        // predate the field, which is also the only thing they could serve.
+        public readonly string $distribution = 'composer',
+        // The lead screenshot — a theme card's preview image. Null when the
+        // listing has none or the marketplace predates the field.
+        public readonly ?string $cover = null,
     ) {}
 
     /**
@@ -109,7 +130,7 @@ final class PluginListing
             shortDescription: is_string($data['shortDescription'] ?? null) ? $data['shortDescription'] : '',
             version: $version,
             compat: $compat,
-            icon: is_string($data['icon'] ?? null) ? $data['icon'] : null,
+            icon: is_string($data['icon'] ?? null) && preg_match('#^https?://#i', $data['icon']) === 1 ? $data['icon'] : null,
             categories: $categories,
             author: is_string($data['author'] ?? null) ? $data['author'] : null,
             installs: is_int($data['installs'] ?? null) ? $data['installs'] : null,
@@ -125,6 +146,11 @@ final class PluginListing
             trialEnabled: (bool) ($data['trialEnabled'] ?? false),
             trialDays: is_numeric($data['trialDays'] ?? null) ? (int) $data['trialDays'] : null,
             seatLimit: is_numeric($data['seatLimit'] ?? null) ? max(1, (int) $data['seatLimit']) : 1,
+            official: ($data['official'] ?? null) === true,
+            verified: ($data['verified'] ?? null) === true,
+            claimable: is_bool($data['claimable'] ?? null) ? $data['claimable'] : null,
+            distribution: ($data['distribution'] ?? null) === 'hosted_zip' ? 'hosted_zip' : 'composer',
+            cover: is_string($data['cover'] ?? null) && preg_match('#^https?://#i', $data['cover']) === 1 ? $data['cover'] : null,
         );
     }
 
