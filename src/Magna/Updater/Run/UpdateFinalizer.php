@@ -283,7 +283,11 @@ final class UpdateFinalizer
             return;
         }
 
-        $body = 'PHP could not correct '.implode(' and ', $report['failed']).' at the site root, so public media can keep answering 403, Let\'s Encrypt renewal can keep failing and the Themes page can loop with too many redirects. By hand: delete "storage|" from the deny list if it is there, copy the "acme-challenge" rule above that list from the same file in the release archive, and in .htaccess add "DirectorySlash Off" inside "<IfModule mod_dir.c>" above the rewrite block.';
+        $body = 'PHP could not correct '.implode(' and ', $report['failed']).' at the site root, so public media can keep answering 403, '
+            .'Let\'s Encrypt renewal can keep failing and the Themes page can loop with too many redirects. '
+            .'By hand: delete "storage|" from the deny list if it is there, copy the "acme-challenge" rule above that list '
+            .'from the same file in the release archive, and in .htaccess add "DirectorySlash Off" inside '
+            .'"<IfModule mod_dir.c>" above the rewrite block.';
 
         Log::warning('[magna.updater] '.$body);
         $this->log->line($body);
