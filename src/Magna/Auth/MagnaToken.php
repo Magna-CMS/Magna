@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace Magna\Auth;
 
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Config;
 use Laravel\Sanctum\PersonalAccessToken;
+use Magna\Auth\Concerns\HasScopedCredential;
 
 /**
  * Extended Sanctum token model adding scope, per-token rate limit, and
@@ -18,6 +18,8 @@ use Laravel\Sanctum\PersonalAccessToken;
  */
 class MagnaToken extends PersonalAccessToken
 {
+    use HasScopedCredential;
+
     protected $table = 'personal_access_tokens';
 
     /** @return array<string, string> */
@@ -28,31 +30,5 @@ class MagnaToken extends PersonalAccessToken
             'last_used_at' => 'datetime',
             'expires_at' => 'datetime',
         ];
-    }
-
-    public function isExpired(): bool
-    {
-        return $this->expires_at !== null && $this->expires_at->isPast();
-    }
-
-    public function isDelivery(): bool
-    {
-        return $this->scope === 'delivery';
-    }
-
-    public function isManagement(): bool
-    {
-        return $this->scope === 'management';
-    }
-
-    public function effectiveRateLimit(): int
-    {
-        if ($this->rate_limit_per_minute !== null) {
-            return $this->rate_limit_per_minute;
-        }
-
-        return $this->isManagement()
-            ? Config::integer('magna.token_rate_limit.management', 120)
-            : Config::integer('magna.token_rate_limit.delivery', 1000);
     }
 }

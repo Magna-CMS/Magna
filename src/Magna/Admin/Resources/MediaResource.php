@@ -12,6 +12,7 @@ use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
+use Filament\Resources\Pages\PageRegistration;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\Filter;
@@ -26,9 +27,11 @@ use Magna\Admin\Resources\Media\CreateMedia;
 use Magna\Admin\Resources\Media\EditMedia;
 use Magna\Admin\Resources\Media\ListMedia;
 use Magna\Admin\Resources\Media\TrashMedia;
+use Magna\Media\Events\MediaDeleted;
 use Magna\Media\Media;
 use Magna\Media\MediaFolder;
 use Magna\Media\MediaUrlResolver;
+use Magna\Support\Bytes;
 use Magna\Users\User;
 
 class MediaResource extends \Filament\Resources\Resource
@@ -67,6 +70,17 @@ class MediaResource extends \Filament\Resources\Resource
     public static function canEdit(Model $record): bool
     {
         return auth()->user()?->can('media.upload') ?? false;
+    }
+
+    /**
+     * Announce an admin-panel delete, as the Management API does for its own,
+     * with the signed-in user as the actor.
+     */
+    public static function dispatchDeleted(Media $media): void
+    {
+        $id = auth()->id();
+
+        event(new MediaDeleted($media, is_string($id) || is_int($id) ? (string) $id : null));
     }
 
     public static function canDelete(Model $record): bool
@@ -130,7 +144,7 @@ class MediaResource extends \Filament\Resources\Resource
             ->modifyQueryUsing(function (Builder $query, $livewire): void {
                 $query->with(['folder', 'uploader']);
 
-                if (method_exists($livewire, 'applyCategory')) {
+                if (is_object($livewire) && method_exists($livewire, 'applyCategory')) {
                     $livewire->applyCategory($query);
                 }
             })
@@ -153,13 +167,7 @@ class MediaResource extends \Filament\Resources\Resource
                 TextColumn::make('size')
                     ->label('Size')
                     ->sortable()
-                    ->formatStateUsing(static function (int $state): string {
-                        if ($state >= 1_048_576) {
-                            return number_format($state / 1_048_576, 2).' MB';
-                        }
-
-                        return number_format($state / 1_024, 1).' KB';
-                    }),
+                    ->formatStateUsing(static fn (int $state): string => Bytes::human($state)),
 
                 TextColumn::make('folder.name')
                     ->label('Folder')
@@ -218,13 +226,14 @@ class MediaResource extends \Filament\Resources\Resource
                     }),
 
                 EditAction::make(),
-                DeleteAction::make(),
+                DeleteAction::make()
+                    ->after(fn (Media $record) => self::dispatchDeleted($record)),
                 RestoreAction::make(),
             ])
             ->defaultSort('created_at', 'desc');
     }
 
-    /** @return array<string, class-string> */
+    /** @return array<string, PageRegistration> */
     public static function getPages(): array
     {
         return [
@@ -242,7 +251,12 @@ class MediaResource extends \Filament\Resources\Resource
         // original over the wire. Falls back to the original automatically
         // (via MediaUrlResolver) if no conversion exists yet.
         $url = e(app(MediaUrlResolver::class)->publicUrl($record, 'hero'));
-        $originalUrl = e(Storage::disk($record->disk)->url($record->path));
+        // Through the resolver, never the raw disk URL: for an SVG the
+        // resolver hands back the serve-controller route, whose forced
+        // Content-Disposition: attachment is the contract that keeps SVG
+        // markup from ever rendering inline on this origin — a raw
+        // Storage::url() link was the one place that bypassed it.
+        $originalUrl = e(app(MediaUrlResolver::class)->publicUrl($record));
         $mime = $record->mime_type;
 
         if (str_starts_with($mime, 'image/')) {

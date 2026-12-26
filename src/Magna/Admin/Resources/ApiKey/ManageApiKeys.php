@@ -7,9 +7,11 @@ namespace Magna\Admin\Resources\ApiKey;
 use Filament\Actions\Action;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Select;
+use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ManageRecords;
+use Illuminate\Support\Carbon;
 use Magna\Admin\Resources\ApiKeyResource;
 use Magna\Auth\ApiKeyService;
 use Magna\Users\User;
@@ -34,6 +36,12 @@ class ManageApiKeys extends ManageRecords
     }
 
     /** @return array<int, Action> */
+    /** @return list<string> */
+    private function originList(mixed $value): array
+    {
+        return is_array($value) ? array_values(array_filter($value, static fn (mixed $origin): bool => is_string($origin))) : [];
+    }
+
     protected function getHeaderActions(): array
     {
         return [
@@ -69,6 +77,12 @@ class ManageApiKeys extends ManageRecords
                         ->placeholder('Default: 1000 delivery / 120 management')
                         ->helperText('Leave blank to use the scope default.'),
 
+                    TagsInput::make('allowed_origins')
+                        ->label('Allowed origins')
+                        ->placeholder('https://app.example.com')
+                        ->nestedRecursiveRules(['string', 'regex:'.ApiKeyService::ORIGIN_PATTERN])
+                        ->helperText('Delivery keys only. Browser requests from any other origin are refused. Leave blank for no restriction.'),
+
                     DateTimePicker::make('expires_at')
                         ->label('Expiry date')
                         ->nullable()
@@ -78,7 +92,18 @@ class ManageApiKeys extends ManageRecords
                     /** @var User $user */
                     $user = auth()->user();
 
-                    $credentials = app(ApiKeyService::class)->generate($data, $user);
+                    // The form validates these; the shapes below only restate
+                    // what validation guarantees, in types the service declares.
+                    $rateLimit = $data['rate_limit_per_minute'] ?? null;
+                    $expiresAt = $data['expires_at'] ?? null;
+
+                    $credentials = app(ApiKeyService::class)->generate([
+                        'name' => is_string($data['name'] ?? null) ? $data['name'] : '',
+                        'scope' => is_string($data['scope'] ?? null) ? $data['scope'] : 'delivery',
+                        'rate_limit_per_minute' => is_numeric($rateLimit) ? (int) $rateLimit : null,
+                        'allowed_origins' => $this->originList($data['allowed_origins'] ?? null),
+                        'expires_at' => is_string($expiresAt) || $expiresAt instanceof Carbon ? $expiresAt : null,
+                    ], $user);
 
                     $this->generatedKey = $credentials['key'];
                     $this->generatedSecret = $credentials['secret'];

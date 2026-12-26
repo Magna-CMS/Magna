@@ -19,18 +19,24 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Contracts\Support\Htmlable;
+use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\View\View;
+use Livewire\Livewire;
 use Magna\Admin\Resources\Entry\CreateEntry;
 use Magna\Admin\Resources\Entry\EditEntry;
+use Magna\Admin\Resources\Entry\EntryFormExtensions;
+use Magna\Admin\Resources\Entry\EntryTableExtensions;
 use Magna\Admin\Resources\Entry\ListEntries;
+use Magna\Admin\Resources\Entry\ParentEntryField;
 use Magna\Content\ContentType;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
 use Magna\Content\EntryStatus;
+use Magna\Content\Models\Revision;
 use Magna\Content\SchemaRegistry;
 use Magna\Contracts\ExtendsEntryForm;
+use Magna\Contracts\ExtendsEntryTable;
 use Magna\Settings\GeneralSettings;
 use Magna\Settings\LocalizationSettings;
 
@@ -50,29 +56,35 @@ class EntryResource extends Resource
 
     public static function canViewAny(): bool
     {
-        return static::hasContentPermission('view');
+        return self::hasContentPermission('view');
     }
 
     public static function canCreate(): bool
     {
-        return static::hasContentPermission('create');
+        return self::hasContentPermission('create');
     }
 
     public static function canEdit(Model $record): bool
     {
         /** @var Entry $record */
-        return static::hasContentPermission('update', $record->getHandle());
+        return self::hasContentPermission('update', $record->getHandle());
     }
 
     public static function canDelete(Model $record): bool
     {
         /** @var Entry $record */
-        return static::hasContentPermission('delete', $record->getHandle());
+        return self::hasContentPermission('delete', $record->getHandle());
     }
 
     public static function canDeleteAny(): bool
     {
-        return static::hasContentPermission('delete');
+        return self::hasContentPermission('delete');
+    }
+
+    public static function canPublish(Model $record): bool
+    {
+        /** @var Entry $record */
+        return self::hasContentPermission('publish', $record->getHandle());
     }
 
     private static function hasContentPermission(string $action, ?string $handle = null): bool
@@ -110,12 +122,12 @@ class EntryResource extends Resource
 
     public static function form(Schema $schema): Schema
     {
-        $type = static::resolveCurrentType();
+        $type = self::resolveCurrentType();
         if ($type === null) {
             return $schema->components([]);
         }
 
-        $fieldComponents = static::buildFieldComponents($type);
+        $fieldComponents = self::buildFieldComponents($type);
 
         return $schema->components([
             Section::make('Fields')
@@ -132,24 +144,28 @@ class EntryResource extends Resource
             $components[] = $field->type->toFilamentComponent($field);
         }
 
-        // Merge Filament components contributed by enabled plugins implementing ExtendsEntryForm.
-        if (app()->bound('magna.entry_form_plugins')) {
-            /** @var list<ExtendsEntryForm> $entryFormPlugins */
-            $entryFormPlugins = app()->make('magna.entry_form_plugins');
-            foreach ($entryFormPlugins as $plugin) {
-                foreach ($plugin->entryFormExtensions($type->handle) as $component) {
-                    $components[] = $component;
-                }
-            }
+        // Structural, not a schema field: hierarchical types get a parent
+        // picker so nesting never needs a shell.
+        $parent = ParentEntryField::for($type);
+        if ($parent !== null) {
+            $components[] = $parent;
         }
 
-        return $components;
+        /** @var list<ExtendsEntryForm> $entryFormPlugins */
+        $entryFormPlugins = self::wiredPlugins('magna.entry_form_plugins');
+        $extensions = new EntryFormExtensions($entryFormPlugins, $type->handle);
+
+        return [...$components, ...$extensions->components()];
     }
 
     // ── Table: status/locale/updated columns + type-scoped query ────────────
 
     public static function table(Table $table): Table
     {
+        /** @var list<ExtendsEntryTable> $entryTablePlugins */
+        $entryTablePlugins = self::wiredPlugins('magna.entry_table_plugins');
+        $extensions = new EntryTableExtensions($entryTablePlugins, static::getTypeHandleFromRequest());
+
         return $table
             ->columns([
                 TextColumn::make('id')
@@ -183,13 +199,15 @@ class EntryResource extends Resource
                 TextColumn::make('published_at')
                     ->label('Published')
                     ->dateTime('d M Y H:i')
-                    ->default('—')
+                    ->placeholder('—')
                     ->sortable(),
 
                 TextColumn::make('updated_at')
                     ->label('Updated')
                     ->since()
                     ->sortable(),
+
+                ...$extensions->columns(),
             ])
             ->filters([
                 SelectFilter::make('status')
@@ -209,7 +227,9 @@ class EntryResource extends Resource
                             $locales,
                         ));
                     })
-                    ->visible(fn (): bool => static::resolveCurrentType()?->localizable ?? false),
+                    ->visible(fn (): bool => self::resolveCurrentType()->localizable ?? false),
+
+                ...$extensions->filters(),
             ])
             ->actions([
                 // Publish action
@@ -225,7 +245,7 @@ class EntryResource extends Resource
                         }
                     })
                     ->visible(fn (Entry $record): bool => $record->status !== EntryStatus::Published
-                        && static::hasContentPermission('publish', $record->getHandle())),
+                        && self::canPublish($record)),
 
                 // Unpublish action
                 Action::make('unpublish')
@@ -237,7 +257,7 @@ class EntryResource extends Resource
                         app(EntryManager::class)->unpublish($record);
                     })
                     ->visible(fn (Entry $record): bool => $record->status === EntryStatus::Published
-                        && static::hasContentPermission('publish', $record->getHandle())),
+                        && self::canPublish($record)),
 
                 // Create translation action (localizable types only)
                 Action::make('create_translation')
@@ -260,15 +280,16 @@ class EntryResource extends Resource
                     ->action(function (Entry $record, array $data): void {
                         $locale = is_string($data['target_locale']) ? $data['target_locale'] : '';
                         if ($locale !== '') {
+                            $actorId = auth()->id();
                             app(EntryManager::class)->createTranslation(
                                 $record,
                                 $locale,
-                                auth()->id(),
+                                $actorId !== null ? (string) $actorId : null,
                             );
                         }
                     })
-                    ->visible(fn (Entry $record): bool => (static::resolveCurrentType()?->localizable ?? false)
-                        && static::hasContentPermission('create', $record->getHandle()))
+                    ->visible(fn (Entry $record): bool => (self::resolveCurrentType()->localizable ?? false)
+                        && self::hasContentPermission('create', $record->getHandle()))
                     ->successNotificationTitle('Translation created as draft.'),
 
                 // View revisions action
@@ -279,17 +300,35 @@ class EntryResource extends Resource
                     ->modalHeading('Revision History')
                     ->modalContent(fn (Entry $record): View => view(
                         'magna::admin.entry-revisions',
-                        ['entry' => $record, 'type' => static::getTypeHandleFromRequest()]
+                        [
+                            'revisions' => Revision::historyFor(
+                                self::getTypeHandleFromRequest(),
+                                $record->id,
+                            ),
+                        ]
                     ))
                     ->modalSubmitAction(false)
                     ->modalCancelActionLabel('Close')
-                    ->visible(fn (Entry $record): bool => static::hasContentPermission('view', $record->getHandle())),
+                    ->visible(fn (Entry $record): bool => self::hasContentPermission('view', $record->getHandle())),
 
-                EditAction::make(),
+                EditAction::make()
+                    ->url(fn (Entry $record): string => static::getUrl('edit', [
+                        'record' => $record,
+                        'type' => $record->getHandle(),
+                    ])),
             ])
             ->bulkActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    // Through the manager, as the edit screen's delete is: a
+                    // bare model delete would strand children and relations.
+                    DeleteBulkAction::make()
+                        ->using(function (iterable $records, EntryManager $manager): void {
+                            $actorId = auth()->id();
+                            /** @var iterable<Entry> $records */
+                            foreach ($records as $record) {
+                                $manager->delete($record, $actorId !== null ? (string) $actorId : null);
+                            }
+                        }),
                 ]),
             ])
             ->defaultSort('updated_at', 'desc');
@@ -297,6 +336,7 @@ class EntryResource extends Resource
 
     // ── Query scoped to the current content type ─────────────────────────────
 
+    /** @return Builder<Entry> */
     public static function getEloquentQuery(): Builder
     {
         $handle = static::getTypeHandleFromRequest();
@@ -312,8 +352,9 @@ class EntryResource extends Resource
 
     public static function getGlobalSearchResultTitle(Model $record): string|Htmlable
     {
-        /** @var Entry $record */
-        return (string) ($record->getAttribute('title') ?? $record->getAttribute('name') ?? $record->getKey());
+        $title = $record->getAttribute('title') ?? $record->getAttribute('name') ?? $record->getKey();
+
+        return is_scalar($title) ? (string) $title : '';
     }
 
     public static function getGlobalSearchResultDetails(Model $record): array
@@ -338,11 +379,35 @@ class EntryResource extends Resource
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
+    /**
+     * The content type this screen is on. ?type= exists only on the page URL:
+     * Livewire's update requests carry a snapshot and no query string, so once
+     * a page is running, the type it mounted with is the one that counts. The
+     * pages lock that property, so the browser cannot change it after mount.
+     */
     public static function getTypeHandleFromRequest(): string
     {
+        $page = Livewire::current();
+        if (($page instanceof ListEntries || $page instanceof CreateEntry || $page instanceof EditEntry) && $page->type !== '') {
+            return $page->type;
+        }
+
         $type = request()->query('type', '');
 
         return is_string($type) ? $type : '';
+    }
+
+    /**
+     * The plugins PluginContractWirer collected for a capability contract.
+     *
+     * @return array<mixed>
+     */
+    private static function wiredPlugins(string $binding): array
+    {
+        /** @var array<mixed> $plugins */
+        $plugins = app()->bound($binding) ? app()->make($binding) : [];
+
+        return $plugins;
     }
 
     private static function resolveCurrentType(): ?ContentType

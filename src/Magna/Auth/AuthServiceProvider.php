@@ -20,7 +20,8 @@ use Magna\Auth\Http\Middleware\EnsureTwoFactorEnrolled;
 use Magna\Auth\Http\Middleware\ForceHttpsMiddleware;
 use Magna\Auth\Http\Middleware\MagnaApiMiddleware;
 use Magna\Auth\Http\Middleware\SecurityHeadersMiddleware;
-use Magna\Install\Installer;
+use Magna\Captcha\NullCaptcha;
+use Magna\Contracts\CaptchaProvider;
 use Magna\Settings\SecuritySettings;
 use Magna\Users\User;
 
@@ -32,6 +33,13 @@ class AuthServiceProvider extends ServiceProvider
         $this->app->singleton(TwoFactorService::class);
         $this->app->singleton(LoginThrottle::class);
         $this->app->singleton(ApiKeyService::class);
+
+        // The default captcha provider: no provider, every attempt passes, so a
+        // site with no captcha plugin behaves normally. A plugin such as Magna
+        // Defence rebinds this contract to a real provider (and refuses to let a
+        // second plugin silently replace it). Bound, not a singleton, so nothing
+        // caches the null provider if it is resolved before Defence boots.
+        $this->app->bind(CaptchaProvider::class, NullCaptcha::class);
     }
 
     public function boot(): void
@@ -58,22 +66,13 @@ class AuthServiceProvider extends ServiceProvider
      */
     private function applySecurityConfig(): void
     {
-        // S1-10: force the session cookie's Secure flag in production
-        // regardless of what SESSION_SECURE_COOKIE is set to in .env — a
-        // deployment that copies .env.example verbatim and forgets to set
-        // it explicitly would otherwise ship a session cookie that can
-        // legally be sent over a plaintext HTTP connection. Not gated on
-        // runningInConsole() since it doesn't touch the DB.
-        //
-        // Relaxed only for a genuine pre-install HTTP request: a fresh unzip
-        // defaults APP_ENV to production, but the installer may run over plain
-        // HTTP before TLS exists — forcing Secure there makes the session
-        // cookie never return and every installer POST 419s. On HTTPS (or once
-        // installed) production always enforces Secure, so an install performed
-        // over TLS keeps a Secure cookie throughout.
-        if ($this->app->environment('production') && (Installer::isInstalled() || request()->isSecure())) {
-            config(['session.secure' => true]);
-        }
+        // S1-10 (the session cookie's Secure flag) used to be decided here.
+        // It now lives in SecureSessionCookieMiddleware, because the decision
+        // depends on the individual request — whether it arrived over TLS,
+        // which behind a proxy is only knowable after TrustProxies has run.
+        // A provider boots before any middleware and, under `config:cache` and
+        // Octane, only once per process; see that class for what the frozen
+        // answer did to plain-HTTP installs.
 
         if ($this->app->runningInConsole()) {
             return;
@@ -92,6 +91,13 @@ class AuthServiceProvider extends ServiceProvider
         $registry = $this->app->make(PermissionRegistry::class);
 
         $registry->registerMany([
+            // The admin panel's front door. Holding a role is not the same as
+            // having business in the CMS back end: a plugin that seeds roles
+            // for its own users — a client portal, a storefront — would
+            // otherwise hand every one of them the panel. Every major CMS gates
+            // this explicitly (Craft's accessCp, Statamic's `access cp`,
+            // Drupal's `access administration pages`) for exactly that reason.
+            'panel.access' => 'Sign in to the Magna admin panel',
             'users.view' => 'View users',
             'users.manage' => 'Create, update, suspend, and delete users',
             'roles.view' => 'View roles and their granted permissions',

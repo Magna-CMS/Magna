@@ -125,11 +125,27 @@ class BackupSettings extends Settings
             === self::destinationKey($this->disk, $this->s3_bucket, $this->s3_region, $this->s3_url);
     }
 
-    /** Whether either configured destination is bucket-based and therefore requires encryption_password to be set. */
+    /**
+     * Whether encryption_password must be set: a bucket-based destination
+     * means the archive leaves the server, and a files backup sweeps the
+     * whole base path, which contains the environment file (APP_KEY, database
+     * and mail credentials) — so either one forces encryption.
+     */
     public function requiresEncryption(): bool
     {
         return in_array($this->disk, ['s3', 's3-like'], true)
-            || in_array($this->secondary_disk, ['s3', 's3-like'], true);
+            || in_array($this->secondary_disk, ['s3', 's3-like'], true)
+            || $this->include_files;
+    }
+
+    /**
+     * The 'public' disk is served over HTTP (storage/app/public is symlinked
+     * into the webroot), so an archive written there is one guessable URL
+     * away from the whole database and environment file.
+     */
+    public function usesPublicDisk(): bool
+    {
+        return $this->disk === 'public' || $this->secondary_disk === 'public';
     }
 
     public function encryptionMisconfigured(): bool

@@ -9,6 +9,8 @@ use Livewire\Livewire;
 use Magna\Auth\Filament\Login;
 use Magna\Auth\LoginThrottle;
 use Magna\Auth\Role;
+use Magna\Settings\GeneralSettings;
+use Magna\Settings\SettingsRepository;
 use Magna\Users\User;
 
 beforeEach(function (): void {
@@ -25,7 +27,7 @@ function attemptLogin(string $email, string $password)
 
 it('logs in with correct credentials', function (): void {
     $user = User::factory()->create(['password' => Hash::make('secret')]);
-    $user->assignRole(Role::factory()->create());
+    $user->assignRole(Role::factory()->withPanelAccess()->create());
 
     attemptLogin($user->email, 'secret')->assertHasNoFormErrors();
 
@@ -34,7 +36,7 @@ it('logs in with correct credentials', function (): void {
 
 it('rejects wrong password', function (): void {
     $user = User::factory()->create(['password' => Hash::make('secret')]);
-    $user->assignRole(Role::factory()->create());
+    $user->assignRole(Role::factory()->withPanelAccess()->create());
 
     attemptLogin($user->email, 'wrong')->assertHasFormErrors(['email']);
 
@@ -43,7 +45,7 @@ it('rejects wrong password', function (): void {
 
 it('rejects suspended accounts', function (): void {
     $user = User::factory()->suspended()->create(['password' => Hash::make('secret')]);
-    $user->assignRole(Role::factory()->create());
+    $user->assignRole(Role::factory()->withPanelAccess()->create());
 
     attemptLogin($user->email, 'secret')->assertHasFormErrors(['email']);
 
@@ -69,7 +71,7 @@ it('brute-force lockout kicks in after max_attempts consecutive failures', funct
     config(['magna.login.max_attempts' => 3, 'magna.login.base_lockout_seconds' => 30]);
 
     $user = User::factory()->create(['password' => Hash::make('secret')]);
-    $user->assignRole(Role::factory()->create());
+    $user->assignRole(Role::factory()->withPanelAccess()->create());
 
     // 3 failures reach the lockout threshold.
     attemptLogin($user->email, 'wrong');
@@ -84,7 +86,7 @@ it('brute-force lockout kicks in after max_attempts consecutive failures', funct
 
 it('returns 404 for registration when disabled', function (): void {
     // GeneralSettings::registration_enabled defaults to false — no DB entry needed.
-    Cache::tags(['magna-settings'])->flush();
+    Cache::flush();
 
     $this->post(route('auth.register.store'), [
         'name' => 'Test',
@@ -92,4 +94,26 @@ it('returns 404 for registration when disabled', function (): void {
         'password' => 'password',
         'password_confirmation' => 'password',
     ])->assertNotFound();
+});
+
+/*
+ * Regression: GET /register used to call a showForm() that threw a 404
+ * unconditionally — after checking the toggle, so the route was a dead end
+ * in BOTH states, while POST /register worked. No first-party register view
+ * has ever existed; the route now redirects to the login screen the same
+ * way the legacy /login route redirects to the panel.
+ */
+it('redirects GET /register to the login screen in both toggle states', function (): void {
+    Cache::flush();
+
+    // Disabled (the default).
+    $this->get(route('auth.register'))->assertRedirect(route('auth.login'));
+
+    // Enabled.
+    $settings = GeneralSettings::get();
+    $settings->registration_enabled = true;
+    app(SettingsRepository::class)->persist($settings);
+    Cache::flush();
+
+    $this->get(route('auth.register'))->assertRedirect(route('auth.login'));
 });

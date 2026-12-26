@@ -13,7 +13,6 @@ use Magna\Content\Events\EntryPublished;
 use Magna\Content\Events\EntryUnpublished;
 use Magna\Content\Events\EntryUpdated;
 use Magna\Content\Exceptions\SchemaException;
-use Magna\Content\FieldTypes\SlugField;
 use Magna\Content\Models\Revision;
 
 class EntryManager
@@ -21,7 +20,10 @@ class EntryManager
     public function __construct(
         private readonly SchemaRegistry $registry,
         private readonly SchemaValidator $validator,
-        private readonly SlugGenerator $slugs,
+        private readonly AutoSlugApplier $autoSlugs,
+        private readonly EntryRevisionRecorder $revisions,
+        private readonly HierarchyMaintainer $hierarchy,
+        private readonly EntryLocales $locales,
     ) {}
 
     /**
@@ -36,14 +38,30 @@ class EntryManager
     {
         $type = $this->resolveType($typeHandle);
 
-        $data = $this->applyAutoSlugs($type, $data);
+        // A redaction placeholder is "unchanged", never a value to store —
+        // and on create there is nothing to be unchanged from, so it simply
+        // drops (and trips `required` where the field demands a real value).
+        $data = EncryptedFieldRedactor::stripPlaceholders($data, $type);
+        $data = $this->autoSlugs->apply($type, $data);
         $validated = $this->validator->validate($type, $data);
+        $validated = $this->prepareForStorage($type, $validated);
 
         $entry = Entry::makeInstance($typeHandle, $this->registry);
         $entry->fill($validated);
-        $entry->locale = isset($data['locale']) && is_string($data['locale']) ? $data['locale'] : '';
+        $entry->locale = $this->locales->resolve($data['locale'] ?? null);
         $entry->author_id = $authorId;
         $entry->draft_of = null;
+
+        // A new entry roots its own translation group (§A2). Pre-generate
+        // the key so group == id without a second write; translations of
+        // this entry will share the group even when their slugs diverge.
+        if ($this->locales->hasTranslationGroupColumn($type)) {
+            // newUniqueId() (HasUlids) — NOT Str::ulid() directly: the trait
+            // lowercases, and lookups (delivery single fetch) normalise ids
+            // with strtolower before comparing.
+            $entry->id = $entry->newUniqueId();
+            $entry->translation_group = $entry->id;
+        }
 
         if ($type->draftable) {
             $entry->status = EntryStatus::Draft;
@@ -51,6 +69,8 @@ class EntryManager
             $entry->status = EntryStatus::Published;
             $entry->published_at = now();
         }
+
+        $this->hierarchy->applyOnSave($entry, $type, $data);
 
         $entry->save();
 
@@ -79,27 +99,35 @@ class EntryManager
     {
         $type = $this->getType($entry);
 
-        $data = $this->applyAutoSlugs($type, $data);
+        // Write-only secret round-trip: the management resource reads an
+        // encrypted value back as a placeholder, so a client resubmitting
+        // that payload means "leave the secret alone" — the key is dropped
+        // before the partial validation ever sees it.
+        $data = EncryptedFieldRedactor::stripPlaceholders($data, $type);
+        $data = $this->autoSlugs->apply($type, $data, $entry);
         $validated = $this->validator->validate($type, $data, partial: true);
+        $validated = $this->prepareForStorage($type, $validated);
 
         // Stage 13 (S11-02): revision insert + entry save + cross-locale
         // sync are 3 dependent writes — a failure partway previously left
         // whichever ones already committed, e.g. a revision snapshotted
         // but the entry never actually updated, or the entry updated but
         // sibling-locale rows left out of sync.
-        DB::transaction(function () use ($entry, $type, $actorId, $validated): void {
+        DB::transaction(function () use ($entry, $type, $actorId, $validated, $data): void {
             if ($entry->status === EntryStatus::Published) {
-                $this->createRevision($entry, $type->handle, $actorId);
+                $this->revisions->record($entry, $type->handle, $actorId);
             }
 
             $entry->fill($validated);
+            $this->hierarchy->applyOnSave($entry, $type, $data);
             $entry->save();
+            $this->hierarchy->cascadeDescendants($entry, $type);
 
             // Sync non-localizable fields to all other locale rows (same type + same slug
             // treated as the shared identity for localizable content types).
             $currentType = $this->getType($entry);
             if ($currentType->localizable) {
-                $this->syncNonLocalizableFields($entry, $currentType, $validated);
+                $this->locales->syncNonLocalizable($entry, $currentType, $validated);
             }
         });
 
@@ -113,7 +141,7 @@ class EntryManager
      *
      * - If $at is a future time, the entry is scheduled (status = scheduled).
      * - If the entry's draft_of is set, the published original is updated from
-     *   this draft and the draft is deleted.
+     *   this draft and the draft is deleted (a future $at throws).
      * - Otherwise the entry is published immediately.
      *
      * @throws SchemaException
@@ -121,7 +149,7 @@ class EntryManager
     public function publish(Entry $entry, ?Carbon $at = null, ?string $actorId = null): Entry
     {
         if ($entry->draft_of !== null) {
-            return $this->publishDraftOf($entry, $actorId);
+            return $at?->isFuture() ? throw new SchemaException('A draft copy cannot be scheduled; it publishes immediately.') : $this->publishDraftOf($entry, $actorId);
         }
 
         if ($at !== null && $at->isFuture()) {
@@ -136,7 +164,7 @@ class EntryManager
         // save atomicity concern.
         DB::transaction(function () use ($entry, $actorId): void {
             if ($entry->status === EntryStatus::Published) {
-                $this->createRevision($entry, $this->getType($entry)->handle, $actorId);
+                $this->revisions->record($entry, $this->getType($entry)->handle, $actorId, Revision::KIND_PUBLISH);
             }
 
             $entry->status = EntryStatus::Published;
@@ -172,9 +200,20 @@ class EntryManager
         $copy = clone $entry;
         $handle = $entry->getHandle();
         $id = $entry->id;
+        $type = $handle !== null ? $this->registry->get($handle) : null;
 
-        DB::transaction(function () use ($entry, $handle, $id): void {
+        DB::transaction(function () use ($entry, $handle, $id, $type): void {
             $entry->delete();
+
+            // Deleting a hierarchical parent must not strand its children: a
+            // dangling parent_id makes every later save of a child throw
+            // ("The selected parent does not exist") and leaves stale paths
+            // resolving under the deleted slug. Promote direct children to
+            // the deleted entry's parent and rewrite their subtrees, inside
+            // the same transaction so a path collision rolls the delete back.
+            if ($type !== null) {
+                $this->hierarchy->promoteChildrenOf($entry, $type);
+            }
 
             // Stage 13 (S5-04): magna_relations can't carry a real foreign
             // key (from_id/to_id point into dynamic magna_entries_{type}
@@ -192,6 +231,15 @@ class EntryManager
                     ->orWhere(function ($query) use ($handle, $id): void {
                         $query->where('to_type', $handle)->where('to_id', $id);
                     })
+                    ->delete();
+
+                // Revisions of a hard-deleted entry are unrestorable by
+                // construction (restore() findOrFails the live row) — keeping
+                // them is unbounded orphan growth, not history. Deleted via
+                // the query builder because the model is append-only.
+                DB::table('magna_revisions')
+                    ->where('entry_type', $handle)
+                    ->where('entry_id', $id)
                     ->delete();
             }
         });
@@ -260,8 +308,9 @@ class EntryManager
         // Stage 13 (S11-02): see update() above — same revision-insert +
         // save atomicity concern.
         DB::transaction(function () use ($entry, $handle, $actorId, $type, $revision): void {
-            // Snapshot current state before restoring.
-            $this->createRevision($entry, $handle, $actorId);
+            // Snapshot current state before restoring, so the restore is
+            // itself reversible.
+            $this->revisions->record($entry, $handle, $actorId, Revision::KIND_RESTORE_POINT);
 
             $payload = $revision->payload;
             foreach ($type->columnFields() as $field) {
@@ -269,7 +318,15 @@ class EntryManager
                     $entry->setAttribute($field->handle, $payload[$field->handle]);
                 }
             }
+
+            // A restored slug changes the entry's URL: recompute the
+            // materialized path against the current parent, re-assert the
+            // path is free, and rewrite descendants — the same lifecycle
+            // update() runs. A collision throws and rolls the whole restore
+            // back, restore-point snapshot included.
+            $this->hierarchy->applyOnSave($entry, $type, []);
             $entry->save();
+            $this->hierarchy->cascadeDescendants($entry, $type);
         });
 
         event(new EntryUpdated($entry, $actorId));
@@ -305,12 +362,26 @@ class EntryManager
 
         $translation = Entry::makeInstance($handle, $this->registry);
         $translation->fill($attrs);
-        $translation->locale = $targetLocale;
+        $translation->locale = $this->locales->resolve($targetLocale);
         $translation->author_id = $actorId;
         $translation->draft_of = null;
         $translation->status = EntryStatus::Draft;
         $translation->published_at = null;
         $translation->unpublish_at = null;
+
+        // Locale variants share one translation group. A pre-backfill source
+        // (null group) is adopted into a group rooted at its own id.
+        if ($this->locales->hasTranslationGroupColumn($type)) {
+            $sourceGroup = $source->getAttribute('translation_group');
+            if (! is_string($sourceGroup) || $sourceGroup === '') {
+                $sourceKey = $source->getKey();
+                $sourceGroup = is_string($sourceKey) ? $sourceKey : $source->newUniqueId();
+                $source->translation_group = $sourceGroup;
+                $source->save();
+            }
+            $translation->translation_group = $sourceGroup;
+        }
+
         $translation->save();
 
         event(new EntryCreated($translation, $actorId));
@@ -333,67 +404,6 @@ class EntryManager
     }
 
     // ── Internals ─────────────────────────────────────────────────────────────
-
-    /**
-     * Propagate non-localizable field values to all other locale rows of the same entry.
-     *
-     * Locale identity: entries of the same type sharing the same slug value are
-     * considered locale variants of the same content item.
-     *
-     * @param  array<string, mixed>  $updatedData  The validated data that was just written.
-     */
-    private function syncNonLocalizableFields(Entry $entry, ContentType $type, array $updatedData): void
-    {
-        $nonLocalizable = $type->nonLocalizableFields();
-        if ($nonLocalizable === []) {
-            return;
-        }
-
-        // Determine the identity slug — find the first slug field.
-        $slugHandle = null;
-        foreach ($type->fields as $field) {
-            if ($field->type instanceof SlugField) {
-                $slugHandle = $field->handle;
-                break;
-            }
-        }
-
-        if ($slugHandle === null) {
-            return;
-        }
-
-        $slugValue = $entry->getAttribute($slugHandle);
-        if (! is_string($slugValue) || $slugValue === '') {
-            return;
-        }
-
-        // Collect updates for the non-localizable fields that were actually changed.
-        $syncData = [];
-        foreach ($nonLocalizable as $field) {
-            if (array_key_exists($field->handle, $updatedData)) {
-                $syncData[$field->handle] = $updatedData[$field->handle];
-            }
-        }
-
-        if ($syncData === []) {
-            return;
-        }
-
-        $entryLocale = is_string($entry->getAttribute('locale')) ? $entry->getAttribute('locale') : '';
-
-        // Wrap in a transaction: multiple locale variants are common and each save
-        // would otherwise auto-commit individually, causing unnecessary round-trips.
-        DB::transaction(function () use ($type, $slugHandle, $slugValue, $entryLocale, $syncData): void {
-            Entry::type($type->handle)
-                ->where($slugHandle, $slugValue)
-                ->where('locale', '!=', $entryLocale)
-                ->get()
-                ->each(function (Entry $other) use ($syncData): void {
-                    $other->fill($syncData);
-                    $other->save();
-                });
-        });
-    }
 
     private function publishDraftOf(Entry $draft, ?string $actorId): Entry
     {
@@ -421,14 +431,21 @@ class EntryManager
         // committed instead of a half-applied state.
         DB::transaction(function () use ($published, $handle, $actorId, $type, $draft): void {
             // Snapshot the published state before overwriting it.
-            $this->createRevision($published, $handle, $actorId);
+            $this->revisions->record($published, $handle, $actorId, Revision::KIND_PUBLISH);
 
             // Copy all field values from the draft to the published entry.
             foreach ($type->columnFields() as $field) {
                 $published->setAttribute($field->handle, $draft->getAttribute($field->handle));
             }
             $published->published_at = now();
+
+            // The draft may carry a changed slug: recompute the published
+            // entry's path against its current parent, re-assert the path is
+            // free, and rewrite descendants — the same lifecycle update()
+            // runs. A collision throws and rolls the whole publish back.
+            $this->hierarchy->applyOnSave($published, $type, []);
             $published->save();
+            $this->hierarchy->cascadeDescendants($published, $type);
 
             // Remove the draft.
             $draft->delete();
@@ -437,26 +454,6 @@ class EntryManager
         event(new EntryPublished($published, $actorId));
 
         return $published;
-    }
-
-    private function createRevision(Entry $entry, string $typeHandle, ?string $actorId): void
-    {
-        $type = $this->registry->get($typeHandle);
-        if ($type === null) {
-            return;
-        }
-
-        $payload = [];
-        foreach ($type->columnFields() as $field) {
-            $payload[$field->handle] = $entry->getAttribute($field->handle);
-        }
-
-        Revision::create([
-            'entry_type' => $typeHandle,
-            'entry_id' => $entry->getKey(),
-            'payload' => $payload,
-            'author_id' => $actorId,
-        ]);
     }
 
     private function getType(Entry $entry): ContentType
@@ -489,45 +486,20 @@ class EntryManager
     }
 
     /**
-     * Auto-populate slug fields from their configured source field.
+     * Run each field's storage transform (sanitization/normalization) over
+     * the validated payload — see FieldType::prepareForStorage().
      *
-     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $validated
      * @return array<string, mixed>
      */
-    private function applyAutoSlugs(ContentType $type, array $data): array
+    private function prepareForStorage(ContentType $type, array $validated): array
     {
         foreach ($type->fields as $field) {
-            if (! ($field->type instanceof SlugField)) {
-                continue;
+            if (array_key_exists($field->handle, $validated)) {
+                $validated[$field->handle] = $field->type->prepareForStorage($validated[$field->handle]);
             }
-
-            $rawSlug = $data[$field->handle] ?? null;
-            $currentSlug = is_string($rawSlug) ? $rawSlug : '';
-            if ($currentSlug !== '') {
-                continue;
-            }
-
-            $fromHandle = $field->rawData['from'] ?? null;
-            if (! is_string($fromHandle) || $fromHandle === '') {
-                continue;
-            }
-
-            $sourceValue = $data[$fromHandle] ?? null;
-            if (! is_string($sourceValue) || $sourceValue === '') {
-                continue;
-            }
-
-            $rawLocale = $data['locale'] ?? null;
-            $locale = is_string($rawLocale) ? $rawLocale : '';
-
-            $data[$field->handle] = $this->slugs->generate(
-                $type,
-                $field->handle,
-                $sourceValue,
-                $locale !== '' ? $locale : null,
-            );
         }
 
-        return $data;
+        return $validated;
     }
 }

@@ -255,11 +255,28 @@ it('SectionNode::tokenOverrides() returns empty array when not set', function ()
 
 // ── BlockRegistry ────────────────────────────────────────────────────────────
 
-it('loads all 19 core blocks at boot', function (): void {
+it('loads all 29 core blocks at boot', function (): void {
     /** @var BlockRegistry $registry */
     $registry = app(BlockRegistry::class);
 
-    expect($registry->count())->toBe(19);
+    // 19 until `container` joined the standard library, then 21 with
+    // `icon`, then 22 with `scheme-toggle`, then 23 with `logo`, then 24
+    // with `search`, then 27 with the prose blocks `quote`, `code` and
+    // `callout`, then 29 with `table` and `file`. The number is asserted so
+    // a block.json that fails to parse cannot disappear silently — update
+    // it deliberately when the library grows, never to make a red test
+    // green.
+    expect($registry->count())->toBe(29)
+        ->and($registry->has('container'))->toBeTrue()
+        ->and($registry->has('icon'))->toBeTrue()
+        ->and($registry->has('scheme-toggle'))->toBeTrue()
+        ->and($registry->has('logo'))->toBeTrue()
+        ->and($registry->has('search'))->toBeTrue()
+        ->and($registry->has('quote'))->toBeTrue()
+        ->and($registry->has('code'))->toBeTrue()
+        ->and($registry->has('callout'))->toBeTrue()
+        ->and($registry->has('table'))->toBeTrue()
+        ->and($registry->has('file'))->toBeTrue();
 });
 
 it('has() returns true for registered core blocks and false for unknown', function (): void {
@@ -599,7 +616,9 @@ it('EntryManager round-trips a blocks_data column through create → read', func
                     'span' => 12,
                     'settings' => [],
                     'blocks' => [
-                        ['id' => 'blk-rt', 'block' => 'text', 'settings' => [], 'data' => ['content' => 'Hello world']],
+                        // 'body' is the text block's real (required) field handle —
+                        // save-path validation now enforces block field rules.
+                        ['id' => 'blk-rt', 'block' => 'text', 'settings' => [], 'data' => ['body' => 'Hello world']],
                     ],
                 ],
             ],
@@ -624,5 +643,49 @@ it('EntryManager round-trips a blocks_data column through create → read', func
     expect($readTree)->toBeArray()
         ->and($readTree[0]['id'])->toBe('sec-rt')
         ->and($readTree[0]['settings']['tokenOverrides']['color-brand'])->toBe('#6366f1')
-        ->and($readTree[0]['columns'][0]['blocks'][0]['data']['content'])->toBe('Hello world');
+        ->and($readTree[0]['columns'][0]['blocks'][0]['data']['body'])->toBe('Hello world');
+});
+
+it('groups all of a block’s settings, or none of them', function (): void {
+    /*
+     * A field with no group lands on Content. That is the right default,
+     * and it is exactly wrong when the block HAS declared tabs: the
+     * ungrouped fields would appear on a Content tab the block never asked
+     * for, next to nothing that explains why they are there.
+     *
+     * So grouping is all-or-nothing per block, and this is the guard —
+     * the failure mode is a quiet one an editor would meet before anyone
+     * else did.
+     */
+    $directory = dirname(__DIR__, 3).'/src/Magna/Blocks/blocks';
+
+    foreach (glob($directory.'/*.json') ?: [] as $file) {
+        $definition = json_decode((string) file_get_contents($file), true);
+        $fields = $definition['fields'] ?? [];
+
+        if ($fields === []) {
+            continue;
+        }
+
+        $grouped = array_filter($fields, fn (array $field): bool => ($field['group'] ?? null) !== null);
+
+        expect(count($grouped))->toBeIn([0, count($fields)],
+            basename($file).' groups some settings but not all of them');
+
+        foreach ($grouped as $field) {
+            // A group name reaches the DOM as a tab id, so it may only
+            // look like one.
+            expect($field['group'])->toMatch('/^[a-z][a-z0-9-]*$/',
+                basename($file).': "'.$field['group'].'" is not a usable tab name');
+
+            /*
+             * `style` and `advanced` are the BUILDER's tabs — the style
+             * descriptor table and the visibility controls draw those
+             * panels. A block claiming one would put its fields behind a
+             * tab that renders something else entirely, and lose them.
+             */
+            expect($field['group'])->not->toBeIn(['style', 'advanced'],
+                basename($file).' claims a tab the builder owns');
+        }
+    }
 });

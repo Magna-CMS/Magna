@@ -2,7 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Schema;
+use Magna\Install\DatabaseInstaller;
+use Magna\Install\EnvWriter;
 use Magna\Users\User;
 
 beforeEach(function (): void {
@@ -66,6 +71,33 @@ it('rejects unreachable database servers with a friendly error', function (): vo
         ->assertSessionHasErrors('connection');
 });
 
+it('names the missing PHP extension when PDO has no driver for the chosen type', function (): void {
+    // A PostgreSQL install on a host without php-pgsql threw
+    // "could not find driver", which fell through to the catch-all
+    // "check the server settings" — pointing at the host, port and password
+    // when the credentials were fine and only the PHP extension was absent.
+    $this->instance(DatabaseInstaller::class, new class(app(EnvWriter::class)) extends DatabaseInstaller
+    {
+        public function probe(array $connection): void
+        {
+            throw new PDOException('could not find driver');
+        }
+    });
+
+    $this->withSession(['magna_install_verified' => true])
+        ->from('/install/database')
+        ->post('/install/database', [
+            'driver' => 'pgsql',
+            'host' => '127.0.0.1',
+            'port' => 5432,
+            'database' => 'magna',
+            'username' => 'magna',
+            'password' => 'secret',
+        ])
+        ->assertRedirect('/install/database')
+        ->assertSessionHasErrors(['connection' => 'PHP has no driver for that database type. Install the matching extension (php-pgsql, php-mysql) and try again.']);
+});
+
 it('completes the full installation happy path', function (): void {
     // Step 2 — site details are written straight to .env.
     $this->withSession(['magna_install_verified' => true])
@@ -98,8 +130,8 @@ it('completes the full installation happy path', function (): void {
     $this->post('/install/account', [
         'name' => 'Ada Admin',
         'email' => 'ada@example.com',
-        'password' => 'a-very-long-password',
-        'password_confirmation' => 'a-very-long-password',
+        'password' => 'a-very-long-passw0rd-7',
+        'password_confirmation' => 'a-very-long-passw0rd-7',
     ])->assertRedirect('/install/complete');
 
     expect(file_exists($this->dir.'/installed.json'))->toBeTrue();
@@ -129,8 +161,86 @@ it('install site step rejects any token when no token file exists', function ():
     // Old null-bypass: ($storedToken !== null && !hash_equals(...)) evaluated
     // to false when storedToken was null — attacker slipped through.
     // Fixed: ($storedToken === null || !hash_equals(...)) now correctly rejects.
+    $this->post('/install/verify', ['install_token' => 'any_arbitrary_token'])
+        ->assertRedirect('/install');
+
     $this->get('/install/site?install_token=any_arbitrary_token')
         ->assertRedirect('/install');
+});
+
+// ── Security audit 2026-12: the token is proof of file access, never shown ────
+
+it('never renders the install token into the installer page', function (): void {
+    $html = $this->get('/install')->assertOk()->getContent();
+    $token = (string) file_get_contents(storage_path('app/magna-install-token'));
+
+    expect(strlen($token))->toBeGreaterThanOrEqual(32)
+        ->and($html)->not->toContain($token)
+        ->and($html)->not->toContain('install_token=');
+
+    @unlink(storage_path('app/magna-install-token'));
+});
+
+it('moves past the requirements page only when the token from the file is submitted', function (): void {
+    $this->get('/install')->assertOk();
+    $token = (string) file_get_contents(storage_path('app/magna-install-token'));
+
+    $this->post('/install/verify', ['install_token' => 'wrong'])->assertRedirect('/install');
+    $this->get('/install/site')->assertRedirect('/install');
+
+    $this->post('/install/verify', ['install_token' => $token])->assertRedirect('/install/site');
+    $this->get('/install/site')->assertOk();
+
+    @unlink(storage_path('app/magna-install-token'));
+});
+
+it('applies the shared password policy to the installer account', function (): void {
+    Schema::create('users', function (Blueprint $table): void {
+        $table->id();
+    });
+
+    $this->withSession(['magna_install_verified' => true])
+        ->from('/install/account')
+        ->post('/install/account', [
+            'name' => 'Ada Admin',
+            'email' => 'ada@example.com',
+            'password' => 'allletterslongpassword',
+            'password_confirmation' => 'allletterslongpassword',
+        ])
+        ->assertSessionHasErrors(['password']);
+});
+
+it('keeps the installer closed when MAGNA_INSTALLED=false but accounts already exist', function (): void {
+    config(['magna.installed_override' => false]);
+
+    Schema::create('users', function (Blueprint $table): void {
+        $table->id();
+        $table->string('email');
+    });
+    DB::table('users')->insert(['email' => 'owner@example.com']);
+
+    $this->get('/install')->assertNotFound();
+    $this->post('/install/verify', ['install_token' => 'x'])->assertNotFound();
+});
+
+it('leaves no account behind when the install cannot be marked complete', function (): void {
+    $sqlitePath = database_path('magna-test-install.sqlite');
+    $this->withSession(['magna_install_verified' => true])
+        ->post('/install/database', ['driver' => 'sqlite', 'sqlite_path' => $sqlitePath])
+        ->assertRedirect('/install/account');
+
+    // A lock path beneath a regular file can never be written.
+    config(['magna.install.lock_path' => $this->dir.'/.env/installed.json']);
+    $this->withoutExceptionHandling();
+
+    expect(fn () => $this->withSession(['magna_install_verified' => true])->post('/install/account', [
+        'name' => 'Ada Admin',
+        'email' => 'ada@example.com',
+        'password' => 'a-very-long-passw0rd-7',
+        'password_confirmation' => 'a-very-long-passw0rd-7',
+    ]))->toThrow(ErrorException::class);
+
+    expect(User::query()->count())->toBe(0);
 });
 
 // ── A-02: storeSite requires magna_install_verified session flag ──────────────

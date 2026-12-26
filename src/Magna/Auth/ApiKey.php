@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use Magna\Auth\Concerns\HasScopedCredential;
 use Magna\Users\User;
 
 /**
@@ -33,6 +34,7 @@ use Magna\Users\User;
  */
 class ApiKey extends Model
 {
+    use HasScopedCredential;
     use HasUlids;
 
     protected $table = 'api_keys';
@@ -60,28 +62,46 @@ class ApiKey extends Model
         ];
     }
 
-    public function isExpired(): bool
+    /**
+     * Whether a request carrying this Origin header may use the key. Only
+     * delivery keys with a non-empty allowed_origins list are restricted;
+     * a request with no Origin (server-to-server) is always allowed.
+     */
+    public function allowsOrigin(?string $origin): bool
     {
-        return $this->expires_at !== null && $this->expires_at->isPast();
-    }
-
-    public function isDelivery(): bool
-    {
-        return $this->scope === 'delivery';
-    }
-
-    public function isManagement(): bool
-    {
-        return $this->scope === 'management';
-    }
-
-    public function effectiveRateLimit(): int
-    {
-        if ($this->rate_limit_per_minute !== null) {
-            return $this->rate_limit_per_minute;
+        $allowed = $this->allowed_origins;
+        if (! $this->isDelivery() || $allowed === null || $allowed === [] || $origin === null || $origin === '') {
+            return true;
         }
 
-        return $this->isManagement() ? 120 : 1000;
+        $origin = self::normaliseOrigin($origin);
+
+        foreach ($allowed as $candidate) {
+            if (self::normaliseOrigin($candidate) === $origin) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** scheme + host + port, lower-case, no trailing slash or path. */
+    public static function normaliseOrigin(string $origin): string
+    {
+        $origin = strtolower(rtrim(trim($origin), '/'));
+        $parts = parse_url($origin);
+
+        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+            return $origin;
+        }
+
+        // Browsers omit the default port in the Origin header, so an
+        // allowlist entry carrying :443 or :80 must match the bare form.
+        $default = ($parts['scheme'] === 'https' && ($parts['port'] ?? null) === 443)
+            || ($parts['scheme'] === 'http' && ($parts['port'] ?? null) === 80);
+        $port = isset($parts['port']) && ! $default ? ':'.$parts['port'] : '';
+
+        return $parts['scheme'].'://'.$parts['host'].$port;
     }
 
     /**
