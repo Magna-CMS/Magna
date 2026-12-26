@@ -213,13 +213,26 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
     // (2026-09-26) — docs and marketplace both sit at 0 today, with level 1
     // reporting 9 and 10 errors respectively: the next rungs to earn.
     $levelFloors = [
+        // Probed 2026-12-20 at adoption: written to level 9 from the start.
+        'jrstudios/findmyca' => 9,
+        // Probed 2026-12-24 at adoption: both written to level 9 from the start.
+        'magna/crm' => 9,
+        'magna/dms' => 9,
         // Probed 2026-10-19 at adoption; level 9 reports 110 errors.
         'magna/blog' => 8,
+        // Probed 2026-12-10 at adoption; src/Filament excluded (see pin).
+        'magna/defence' => 9,
+        // Probed 2026-12-09 at adoption: passes the maximum level.
+        'magna/devportal' => 10,
         'magna/docs' => 0,
         'magna/forms' => 8,
         'magna/marketplace' => 0,
         'magna/pages' => 0,
         'magna/plugin-manager' => 3,
+        // Probed 2026-12-12 at adoption; level 5 reports 4 view-string errors.
+        'magna/seo' => 4,
+        // Probed 2026-12-09 at adoption: passes the maximum level.
+        'magna/storefront' => 10,
         'roya/dms' => 9,
         'roya/erp' => 9,
     ];
@@ -227,6 +240,11 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
     $excludePins = [
         // The optional-SEO bridge: its interface is absent without magna/seo.
         'magna/blog' => 2,
+        // src/Filament: Livewire/Filament form magic (property.notFound on
+        // $form), as core's src/Magna/Admin. Excluded since the plugin's
+        // first commit; recorded here when the kit was adopted. Shrinking it
+        // means extracting form-state handling out of the two pinned pages.
+        'magna/defence' => 1,
         'magna/marketplace' => 2,
     ];
 
