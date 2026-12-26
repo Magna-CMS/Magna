@@ -21,13 +21,18 @@ final class InstallProgress
 
     private const ACTIVE_KEY = 'magna.marketplace.install.active';
 
-    public static function set(string $package, InstallState $state, string $message): void
+    /**
+     * @param  string|null  $details  The long technical log behind a failure (Composer's transcript), kept apart
+     *                                from the short message so the panel can fold it away.
+     */
+    public static function set(string $package, InstallState $state, string $message, ?string $details = null): void
     {
         $current = self::raw($package);
 
         Cache::put(self::key($package), [
             'state' => $state->value,
             'message' => $message,
+            'details' => $details,
             'queued_at' => is_int($current['queued_at'] ?? null) ? $current['queued_at'] : null,
             'kind' => is_string($current['kind'] ?? null) ? $current['kind'] : null,
         ], self::TTL);
@@ -67,7 +72,7 @@ final class InstallProgress
         Cache::put(self::ACTIVE_KEY, $active, self::TTL);
     }
 
-    /** @return array{state: string|null, message: string, waiting_seconds: int, kind: string} */
+    /** @return array{state: string|null, message: string, details: string|null, waiting_seconds: int, kind: string} */
     public static function read(string $package): array
     {
         $value = self::raw($package);
@@ -77,6 +82,7 @@ final class InstallProgress
         return [
             'state' => is_string($value['state'] ?? null) ? $value['state'] : null,
             'message' => is_string($value['message'] ?? null) ? $value['message'] : '',
+            'details' => is_string($value['details'] ?? null) && $value['details'] !== '' ? $value['details'] : null,
             'waiting_seconds' => $queuedAt === null ? 0 : max(0, now()->getTimestamp() - $queuedAt),
             'kind' => ($value['kind'] ?? null) === 'update' ? 'update' : 'install',
         ];

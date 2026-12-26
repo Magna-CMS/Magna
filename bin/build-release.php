@@ -64,6 +64,7 @@ require_once __DIR__.'/support/release-composer.php';
 // The release manifest and its assembly, same arrangement.
 require_once __DIR__.'/support/release-manifest.php';
 require_once __DIR__.'/support/release-public.php';
+require_once __DIR__.'/support/release-filament.php';
 // The quality gates a release must pass before it is staged; see there for
 // what runs and why `--skip-gates` is an emergency, not a shortcut.
 require_once __DIR__.'/support/release-gates.php';
@@ -321,15 +322,17 @@ foreach (($composerJson['repositories'] ?? []) as $repo) {
 
 $allPlugins = array_values(array_unique($allPlugins));
 
-// The hub ships the Core Plugin Manager and nothing else: every other plugin
-// is uploaded through it. Bundling more was a false economy — the extra
-// plugins arrived disabled anyway, and a bundled plugin is just a plugin whose
-// first update has to be done by hand.
+// Every profile ships the Core Plugin Manager and nothing else: it is the
+// only way a stock install can sideload a plugin zip without a terminal
+// (found the hard way when magna/defence had to go in through a server file
+// manager). Bundling more was a false economy — the extra plugins arrived
+// disabled anyway, and a bundled plugin is just a plugin whose first update
+// has to be done by hand.
 //
 // This is an allow-list on purpose. $allPlugins above is discovered from the
 // working copy's own path repositories, so a plugin wired in later is stripped
 // by default rather than shipped by omission.
-$bundledPlugins = $hub ? ['magna/plugin-manager'] : [];
+$bundledPlugins = ['magna/plugin-manager'];
 $stripPlugins = array_values(array_diff($allPlugins, $bundledPlugins));
 
 foreach ($stripPlugins as $pkg) {
@@ -369,6 +372,7 @@ if (! $hub) {
         $composerJson,
         static fn (string $url): ?string => path_repo_package_name($root, $url),
         static fn (string $url): ?string => path_repo_public_constraint($root, $url),
+        $bundledPlugins,
     );
 }
 
@@ -376,7 +380,10 @@ if (! $hub) {
 // and the URL stays relative to the deployment root. PLUGIN_SDK_PATH can
 // override the sibling SDK location; everything else resolves relative to $root.
 $sdkOverride = getenv('PLUGIN_SDK_PATH') ?: null;
-foreach ($hub ? ($composerJson['repositories'] ?? []) : [] as $i => $repo) {
+// Whatever path repositories survived the rewrites above ship inside the
+// archive: all of them for a hub, only the bundled plugins for a public
+// release (release_publicise_path_repositories dropped the rest).
+foreach ($composerJson['repositories'] ?? [] as $i => $repo) {
     if (($repo['type'] ?? null) !== 'path' || ! isset($repo['url'])) {
         continue;
     }
@@ -511,6 +518,36 @@ foreach ($tree as $file) {
 if ($docs > 0) {
     say("  removed {$docs} vendor documentation files");
 }
+
+// ---------------------------------------------------------------------------
+// Filament's panel assets, from the Filament this release bundles. The copies
+// tracked under public/ come from whichever Filament the committing checkout
+// had, and v1.7.4 shipped one that predated its vendor/ — the panel never
+// booted. Publish them from the staged vendor/, then refuse to zip anything
+// that still differs (bin/support/release-filament.php has the whole story).
+// ---------------------------------------------------------------------------
+say('Publishing Filament assets from the bundled vendor/', C_GREEN);
+passthru(sprintf(
+    '%s %s filament:assets --no-interaction 2>&1',
+    escapeshellarg($phpBin),
+    escapeshellarg($stage.'/artisan'),
+), $code);
+if ($code !== 0) {
+    rrmdir($stage);
+    fail('filament:assets failed in the staged release. See output above.');
+}
+// Booting the staged app wrote its package and service manifests; a release
+// ships none, so the target builds them from its own vendor/.
+foreach (glob($stage.'/bootstrap/cache/*.php') ?: [] as $manifest) {
+    @unlink($manifest);
+}
+
+$assetDrift = release_filament_asset_drift($stage);
+if ($assetDrift !== []) {
+    rrmdir($stage);
+    fail("The panel assets do not match the bundled Filament:\n  ".implode("\n  ", $assetDrift));
+}
+say('  panel assets match vendor/filament');
 
 // ---------------------------------------------------------------------------
 // Root forwarder — the piece that makes "extract to the domain root" work.
@@ -920,6 +957,14 @@ Options -Indexes
 <IfModule mod_rewrite.c>
     RewriteEngine On
 
+    # Let an ACME client prove this domain. Hosting panels write the challenge
+    # file to .well-known/acme-challenge/ in the document root, which is this
+    # folder; forwarded into public/ it is never found, so validation answers
+    # 404 and the certificate stops renewing. Only a file that exists and is
+    # named like an ACME token is served. Anything else meets the rules below.
+    RewriteCond %{REQUEST_FILENAME} -f
+    RewriteRule ^\.well-known/acme-challenge/[A-Za-z0-9_-]+$ - [L]
+
     # Block direct access to sensitive top-level paths.
     RewriteRule ^(\.env|\.git|composer\.(json|lock)|artisan) - [F,L]
     RewriteRule ^(app|bootstrap|config|database|lang|resources|routes|schemas|src|tests|vendor)(/|$) - [F,L]
@@ -962,6 +1007,20 @@ function root_web_config(): string
     <system.webServer>
         <rewrite>
             <rules>
+                <!--
+                    The challenge file a certificate client writes to the document
+                    root, which is this folder and not public/. IIS also needs a MIME
+                    type for a file with no extension: Windows ACME clients put a
+                    web.config beside the file for that, so none is declared here,
+                    where a second declaration would break theirs.
+                -->
+                <rule name="Serve ACME challenges" stopProcessing="true">
+                    <match url="^\.well-known/acme-challenge/[A-Za-z0-9_-]+$" />
+                    <conditions>
+                        <add input="{REQUEST_FILENAME}" matchType="IsFile" />
+                    </conditions>
+                    <action type="None" />
+                </rule>
                 <rule name="Deny app internals" stopProcessing="true">
                     <match url="^(app|bootstrap|config|database|lang|resources|routes|schemas|src|tests|vendor|\.env|\.git)(/|$)" />
                     <action type="CustomResponse" statusCode="403" statusReason="Forbidden" statusDescription="Forbidden" />

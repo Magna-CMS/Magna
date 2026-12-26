@@ -12,6 +12,7 @@ use Magna\Blocks\DynamicTags\DynamicTagRegistry;
 use Magna\Content\SchemaRegistry;
 use Magna\Contracts\DecoratesDeliveryResponse;
 use Magna\Contracts\ExtendsEntryForm;
+use Magna\Contracts\ExtendsEntryTable;
 use Magna\Contracts\ProvidesFrontendPages;
 use Magna\Contracts\RegistersAdminNavigation;
 use Magna\Contracts\RegistersBlocks;
@@ -27,7 +28,8 @@ use Magna\Frontend\FrontendPageRegistry;
  * Wires a booted plugin's container-backed capability contracts (extracted
  * from PluginManager, which orchestrates the lifecycle and stays out of
  * per-contract detail): admin navigation, content-type schemas, blocks,
- * data sources, dynamic tags, entry-form extensions, delivery decorators.
+ * data sources, dynamic tags, entry-form and entry-list extensions, delivery
+ * decorators.
  *
  * One private method per contract; the contracts whose consumers read a
  * plain list out of the container all go through appendToBinding(), which
@@ -58,6 +60,12 @@ class PluginContractWirer
         // plugins' form components.
         if ($plugin instanceof ExtendsEntryForm) {
             $this->appendToBinding('magna.entry_form_plugins', [$plugin]);
+        }
+
+        // ExtendsEntryTable: the Filament admin EntryResource appends these
+        // plugins' columns and filters to the entry list.
+        if ($plugin instanceof ExtendsEntryTable) {
+            $this->appendToBinding('magna.entry_table_plugins', [$plugin]);
         }
 
         // DecoratesDeliveryResponse: EntryTransformer injects these plugins'

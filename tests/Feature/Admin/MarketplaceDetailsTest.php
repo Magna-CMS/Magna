@@ -31,6 +31,7 @@ uses(TestCase::class, RefreshDatabase::class);
 beforeEach(function (): void {
     Filament::setCurrentPanel(Filament::getPanel('magna'));
     Cache::flush();
+    recordMagnaPagesEnabled();
     config(['magna.themes_path' => dirname(__DIR__, 2).'/Fixtures/themes']);
 });
 

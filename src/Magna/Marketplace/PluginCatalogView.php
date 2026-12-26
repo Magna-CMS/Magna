@@ -162,6 +162,15 @@ class PluginCatalogView
                 'seat_limit' => $l->seatLimit,
                 'official' => $l->official,
                 'verified' => $l->verified,
+                // Delivery channel. A claimable plugin is a free hub-hosted
+                // archive: Install claims a zero-cost licence into the
+                // connected account and fetches the bytes through the signed
+                // licence pipe — Composer never sees it and would only fail.
+                'claimable' => $l->claimable === true,
+                'distribution' => $l->distribution,
+                // Licence-gated without a price offered here (sold elsewhere,
+                // or corporate-issued): never Composer's to install.
+                'license_required' => $l->licenseRequired,
             ];
         }
 

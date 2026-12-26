@@ -163,6 +163,47 @@ if (is_file($root.'/.env')) {
 }
 
 /*
+ * The copied .env points DB_DATABASE at the MAIN checkout's SQLite file. That
+ * was the whole cause of the "larastan phantom errors in a worktree" saga:
+ * when larastan boots the app inside a phpstan worker, the app reads the main
+ * checkout's `plugins` table, every row's base_path points at main's
+ * plugins-dev, and PluginAutoloader loads plugin classes from MAIN's files
+ * while phpstan analyses the worktree's byte-identical copies at a different
+ * path. Reflection and the analysed file disagree, and the run invents errors
+ * ("return statement is missing" on a one-line return, line -1), dozens of
+ * them, nondeterministically. With a worktree-private database whose
+ * base_path rows point inside the worktree, the same runs report exactly what
+ * the main checkout reports. It also means an artisan command run here no
+ * longer writes to the main checkout's database.
+ */
+$envPath = $target.'/.env';
+if (is_file($envPath)) {
+    $env = (string) file_get_contents($envPath);
+    if (preg_match('/^DB_DATABASE=(.+)$/m', $env, $m) === 1) {
+        $mainDb = trim($m[1], " \t\"'");
+        $privateDb = $target.'/database/database.sqlite';
+        if (str_contains(str_replace('\\', '/', $mainDb), str_replace('\\', '/', $root)) && is_file($mainDb)) {
+            worktree_say('  worktree-private database (rewriting plugins.base_path)');
+            @mkdir($target.'/database', 0777, true);
+            copy($mainDb, $privateDb);
+            try {
+                $pdo = new PDO('sqlite:'.$privateDb);
+                $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+                foreach (['\\' => '\\', '/' => '/'] as $sep => $_) {
+                    $from = rtrim(str_replace(['\\', '/'], $sep, $root), $sep).$sep;
+                    $to = rtrim(str_replace(['\\', '/'], $sep, $target), $sep).$sep;
+                    $pdo->exec('UPDATE plugins SET base_path = REPLACE(base_path, '.$pdo->quote($from).', '.$pdo->quote($to).')');
+                }
+            } catch (PDOException $e) {
+                worktree_say('  WARNING: could not rewrite the private database: '.$e->getMessage());
+            }
+            $env = preg_replace('/^DB_DATABASE=.+$/m', 'DB_DATABASE='.str_replace('\\', '/', $privateDb), $env, 1);
+            file_put_contents($envPath, (string) $env);
+        }
+    }
+}
+
+/*
  * The plugin path repositories and the @dev requires live ONLY as a local,
  * skip-worktree'd modification of the main checkout's composer.json, so they
  * can never be committed. A worktree therefore gets the TRACKED file, which
