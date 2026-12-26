@@ -8,6 +8,7 @@ use Magna\Content\ContentType;
 use Magna\Content\SchemaRegistry;
 use Magna\Delivery\OpenApi\DeliveryPaths;
 use Magna\Delivery\OpenApi\ManagementPaths;
+use Magna\Delivery\OpenApi\WebhookPaths;
 
 /**
  * Generates an OpenAPI 3.1 specification from the registered content types.
@@ -113,7 +114,7 @@ final class OpenApiGenerator
         $paths += $this->management->contentTypePaths();
         $paths += $this->management->settingsPaths();
         $paths += $this->management->userPaths();
-        $paths += $this->management->webhookPaths();
+        $paths += (new WebhookPaths)->paths();
 
         return [
             'paths' => $paths,
