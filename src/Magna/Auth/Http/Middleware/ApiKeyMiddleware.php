@@ -53,6 +53,10 @@ class ApiKeyMiddleware
             return $this->forbidden('A delivery-scope key is required for this endpoint.');
         }
 
+        if (! $apiKey->allowsOrigin($request->headers->get('Origin'))) {
+            return $this->forbidden('This API key is not allowed from this origin.');
+        }
+
         $limited = $this->rateLimited('api_key:'.$apiKey->id, $apiKey->effectiveRateLimit());
         if ($limited !== null) {
             return $limited;

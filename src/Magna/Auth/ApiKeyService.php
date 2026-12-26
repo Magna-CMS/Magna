@@ -10,6 +10,9 @@ use Magna\Users\User;
 
 class ApiKeyService
 {
+    /** https://host[:port] — no path, query or trailing slash. */
+    public const ORIGIN_PATTERN = '/^https?:\/\/[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i';
+
     /**
      * Generate a new key+secret pair, persist the key (with hashed secret),
      * and return the plaintext credentials for one-time display.
@@ -19,6 +22,7 @@ class ApiKeyService
      *   scope: string,
      *   rate_limit_per_minute?: int|null,
      *   expires_at?: Carbon|string|null,
+     *   allowed_origins?: list<string>|null,
      * }  $data
      * @return array{key: string, secret: string, record: ApiKey}
      */
@@ -46,6 +50,7 @@ class ApiKeyService
             'secret_hash' => hash('sha256', $secret),
             'scope' => $scope,
             'rate_limit_per_minute' => $data['rate_limit_per_minute'] ?? null,
+            'allowed_origins' => ($data['allowed_origins'] ?? []) === [] ? null : $data['allowed_origins'],
             'expires_at' => $expiresAt,
             'is_active' => true,
             'created_by_id' => (string) $creatorKey,

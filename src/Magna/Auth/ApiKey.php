@@ -75,6 +75,44 @@ class ApiKey extends Model
         return $this->scope === 'management';
     }
 
+    /**
+     * Whether a request carrying this Origin header may use the key. Only
+     * delivery keys with a non-empty allowed_origins list are restricted;
+     * a request with no Origin (server-to-server) is always allowed.
+     */
+    public function allowsOrigin(?string $origin): bool
+    {
+        $allowed = $this->allowed_origins;
+        if (! $this->isDelivery() || $allowed === null || $allowed === [] || $origin === null || $origin === '') {
+            return true;
+        }
+
+        $origin = self::normaliseOrigin($origin);
+
+        foreach ($allowed as $candidate) {
+            if (self::normaliseOrigin($candidate) === $origin) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** scheme + host + port, lower-case, no trailing slash or path. */
+    public static function normaliseOrigin(string $origin): string
+    {
+        $origin = strtolower(rtrim(trim($origin), '/'));
+        $parts = parse_url($origin);
+
+        if ($parts === false || ! isset($parts['scheme'], $parts['host'])) {
+            return $origin;
+        }
+
+        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
+
+        return $parts['scheme'].'://'.$parts['host'].$port;
+    }
+
     public function effectiveRateLimit(): int
     {
         if ($this->rate_limit_per_minute !== null) {
