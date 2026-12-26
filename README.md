@@ -415,6 +415,8 @@ Authorization: Bearer mag_del_your_delivery_key_here
 
 Generate keys in **Admin → API → API Keys** — choose `Delivery` scope for read-only public access.
 
+API keys sent as the `X-Magna-Key` / `X-Magna-Secret` header pair are for server-to-server calls only and are intentionally not allowed cross-origin; browser clients should use bearer tokens.
+
 ### Endpoints
 
 ```
