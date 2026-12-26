@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Magna\Delivery;
 
 use Illuminate\Http\Request;
+use Magna\Auth\ApiKey;
+use Magna\Users\User;
 
 /**
  * Manages ETag generation, caching, and conditional-request 304 detection.
@@ -48,13 +50,21 @@ final class ETagService
      */
     public static function scopeSignature(Request $request): string
     {
+        // X-Magna-Key callers carry no Sanctum user, only the resolved key on
+        // the request; without this they would all share the anonymous slot.
+        $apiKey = $request->attributes->get('magna_api_key');
+
+        if ($apiKey instanceof ApiKey) {
+            return 'key:'.$apiKey->id;
+        }
+
         $user = $request->user();
 
-        // The user resolver is typed across every guard's model, and only the
-        // token-bearing ones expose currentAccessToken().
-        $token = $user !== null && method_exists($user, 'currentAccessToken')
-            ? $user->currentAccessToken()
-            : null;
+        // Narrowed to the model rather than probed with method_exists(): an
+        // installed plugin can add its own guard model, so the resolver's type
+        // is a union in one install and a single class in another — and only
+        // this one carries a Sanctum token.
+        $token = $user instanceof User ? $user->currentAccessToken() : null;
 
         if ($token === null) {
             return 'anonymous';

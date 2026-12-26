@@ -6,10 +6,9 @@ namespace Magna\Auth\Http\Middleware;
 
 use Closure;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\RateLimiter;
 use Laravel\Sanctum\Sanctum;
+use Magna\Auth\Http\Middleware\Concerns\RespondsToApiClients;
 use Magna\Auth\MagnaToken;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -19,15 +18,27 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Usage as an alias: `magna.api` (registered in AuthServiceProvider).
  * Scope enforcement: `magna.api:management` rejects delivery tokens.
+ * Also accepts an X-Magna-Key / X-Magna-Secret API-key pair (see
+ * ApiKeyMiddleware) when no bearer token is sent; scope rules are identical.
  */
 class MagnaApiMiddleware
 {
+    use RespondsToApiClients;
+
+    public function __construct(private readonly ApiKeyMiddleware $apiKeys) {}
+
     /**
      * @param  Closure(Request): Response  $next
      * @param  string  $requiredScope  'delivery', 'management', or '' (any valid token)
      */
     public function handle(Request $request, Closure $next, string $requiredScope = ''): Response
     {
+        // No bearer token but an X-Magna-Key credential: authenticate it as a
+        // panel-minted API key (key + secret pair), with the same scope rules.
+        if (! $request->bearerToken() && $request->hasHeader('X-Magna-Key')) {
+            return $this->apiKeys->handle($request, $next, $requiredScope);
+        }
+
         /** @var MagnaToken|null $token */
         $token = $request->bearerToken()
             ? Sanctum::$personalAccessTokenModel::findToken($request->bearerToken())
@@ -60,20 +71,10 @@ class MagnaApiMiddleware
             return $this->forbidden("This token's abilities do not include \"{$requiredScope}\".");
         }
 
-        $rateLimitKey = 'api_token:'.$token->id;
-        $limit = $token->effectiveRateLimit();
-
-        if (RateLimiter::tooManyAttempts($rateLimitKey, $limit)) {
-            $retryAfter = RateLimiter::availableIn($rateLimitKey);
-
-            return response()->json(
-                ['message' => 'Too many requests.'],
-                Response::HTTP_TOO_MANY_REQUESTS,
-                ['Retry-After' => $retryAfter],
-            );
+        $limited = $this->rateLimited('api_token:'.$token->id, $token->effectiveRateLimit());
+        if ($limited !== null) {
+            return $limited;
         }
-
-        RateLimiter::hit($rateLimitKey, 60);
 
         $tokenable = $token->tokenable;
 
@@ -96,15 +97,5 @@ class MagnaApiMiddleware
         $token->forceFill(['last_used_at' => now()])->save();
 
         return $next($request);
-    }
-
-    private function unauthorized(string $message): JsonResponse
-    {
-        return response()->json(['message' => $message], Response::HTTP_UNAUTHORIZED);
-    }
-
-    private function forbidden(string $message): JsonResponse
-    {
-        return response()->json(['message' => $message], Response::HTTP_FORBIDDEN);
     }
 }

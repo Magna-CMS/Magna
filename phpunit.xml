@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
-         bootstrap="vendor/autoload.php"
+         bootstrap="tests/bootstrap.php"
          colors="true"
 >
     <testsuites>
@@ -16,17 +16,82 @@
             existed none of them ran in CI: `php artisan test` reads these
             testsuites, and the marketplace's licence, payment and console
             tests sat outside all of them. A test nobody runs is a comment.
+
+            The glob takes everything in plugins-dev, which on a developer
+            machine is not only Magna's own plugins: client products live
+            there too, several times larger than core and with their own
+            infrastructure. Keep running it — it is the whole-tree sweep, and
+            it is what `composer test` and a developer asking for "the suite"
+            should get.
         -->
         <testsuite name="Plugins">
             <directory>plugins-dev/*/*/tests</directory>
         </testsuite>
+        <!--
+            The plugins a CORE RELEASE answers for, named rather than globbed.
+            This is the release gate's scope, and the reason it is not the
+            glob above is specific: a 1.4.8 build was refused by 660 failures
+            that were all `lekha_test` on Postgres —
+
+                SQLSTATE[08006] connection to server at "127.0.0.1", port 5432 failed
+                SQLSTATE[3F000] Invalid schema name: schema "public" does not exist
+
+            — a different product whose database server was not running. That
+            is an unrelated dependency, not a quality signal.
+
+            The line drawn here: core ships alongside these, so breaking one
+            of them should stop a core release. It does not ship roya/erp,
+            lekha/core, embhas/embhas or magna/restaurant-finance; those are
+            separate products with their own repositories and their own
+            release gates, and two of them need database servers a core
+            release has no business requiring.
+
+            Named directories, not a `magna/*` glob, so adding a client
+            product under plugins-dev/magna cannot quietly start gating core
+            releases. magna/pages, magna/forms and magna/seo carry no tests
+            of their own yet — Pages is covered by tests/Feature/Plugins in
+            core — and are added here on the day they do.
+        -->
+        <testsuite name="FirstPartyPlugins">
+            <directory>plugins-dev/magna/blog/tests</directory>
+            <directory>plugins-dev/magna/defence/tests</directory>
+            <directory>plugins-dev/magna/docs/tests</directory>
+            <directory>plugins-dev/magna/marketplace/tests</directory>
+            <directory>plugins-dev/magna/message-lite/tests</directory>
+            <directory>plugins-dev/magna/plugin-manager/tests</directory>
+        </testsuite>
     </testsuites>
+    <!--
+        Coverage measures the real codebase: app/ holds exactly two scaffold
+        files, while src/ carries the ~45k lines the suite actually tests.
+        Any coverage number produced from app/ alone was fiction. (Collecting
+        coverage stays opt-in — CI sets coverage: none — this only decides
+        what is measured when someone asks.)
+    -->
     <source>
         <include>
             <directory>app</directory>
+            <directory>src</directory>
         </include>
     </source>
     <php>
+        <!--
+            The whole suite runs in one process, so peak memory is the sum of
+            ~4000 tests' worth of retained state, not any single test's. PHP's
+            own 512M default started killing the run mid-suite — always in
+            whichever test happened to make the next large allocation, which
+            reads as a random unrelated failure. Set here rather than in a
+            developer's php.ini so CI and every machine agree.
+
+            Raised 1G -> 2G when the suite passed 4000 tests: it began dying
+            the same way again, and the same way it misreads — the last fatal
+            pointed at PHPUnit's value exporter, which suggests a failing
+            assertion with a huge diff and is nothing of the sort. Each
+            testsuite passed cleanly on its own (Unit 92, Feature 1486,
+            Plugins 2503, no failures); only the combined single-process run
+            ran out of room. Grow this with the suite.
+        -->
+        <ini name="memory_limit" value="2G"/>
         <env name="APP_ENV" value="testing"/>
         <env name="APP_MAINTENANCE_DRIVER" value="file"/>
         <env name="BCRYPT_ROUNDS" value="4"/>
@@ -35,6 +100,11 @@
         <env name="ARGON_TIME" value="1"/>
         <env name="BROADCAST_CONNECTION" value="null"/>
         <env name="CACHE_STORE" value="array"/>
+        <!-- The settings snapshot lives in its own store (see
+             config/magna.php), which defaults to `file`. Left at that default
+             the suite would write real cache files and carry one test's
+             settings into the next; the array store keeps it per-test. -->
+        <env name="MAGNA_SETTINGS_CACHE_STORE" value="array"/>
         <env name="DB_CONNECTION" value="sqlite"/>
         <env name="DB_DATABASE" value=":memory:"/>
         <env name="DB_URL" value=""/>

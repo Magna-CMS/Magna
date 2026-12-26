@@ -6,28 +6,29 @@ namespace Magna\Admin\Pages;
 
 use Filament\Actions\Action;
 use Filament\Forms\Components\Select;
-use Filament\Forms\Components\Textarea;
-use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Illuminate\Contracts\Support\Htmlable;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
-use Magna\AccountCentre\AccountCentreSettings;
-use Magna\Contracts\RegistersSettingsPages;
+use Magna\Admin\Concerns\RoutesCatalogInstalls;
+use Magna\Admin\Concerns\ShowsMarketplaceDetails;
+use Magna\Admin\Concerns\SubmitsPluginFeedback;
+use Magna\Admin\Concerns\TracksPluginInstalls;
 use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
+use Magna\Licensing\Concerns\ClaimsFreeProducts;
 use Magna\Licensing\LicenseClient;
 use Magna\Licensing\LicenseInstaller;
 use Magna\Licensing\LicenseStore;
-use Magna\Marketplace\InstallPluginJob;
-use Magna\Marketplace\InstallState;
 use Magna\Marketplace\MarketplaceClient;
-use Magna\Marketplace\PluginInstaller;
-use Magna\Marketplace\PluginListing;
+use Magna\Marketplace\PathInstallDetector;
+use Magna\Marketplace\PluginCatalogView;
+use Magna\Marketplace\PluginInstallStarter;
 use Magna\Plugins\Exceptions\PluginCompatibilityException;
-use Magna\Plugins\PluginInfo;
+use Magna\Plugins\Exceptions\PluginNotFoundException;
 use Magna\Plugins\PluginManager;
-use Magna\Plugins\PluginRecord;
 use Magna\Updater\UpdateCheck;
+use Magna\Updater\UpdateCheckClient;
 use Throwable;
 
 class PluginsPage extends Page
@@ -35,6 +36,18 @@ class PluginsPage extends Page
     // Buying a paid plugin: open the order, show the gateway, wait for the
     // webhook. onOrderSettled() below is this page's half of it.
     use ChecksOutWithRazorpay;
+
+    // Install for a claimable (licence-delivered, free) catalog plugin:
+    // claim the zero-cost licence, then install through the signed pipe.
+    use ClaimsFreeProducts;
+
+    // Install clicks routed by delivery channel: licence pipe or Composer.
+    use RoutesCatalogInstalls;
+
+    // "See more" on a catalog card: the full store listing in a modal.
+    use ShowsMarketplaceDetails;
+    use SubmitsPluginFeedback;
+    use TracksPluginInstalls;
 
     protected static string|\BackedEnum|null $navigationIcon = 'heroicon-o-puzzle-piece';
 
@@ -75,12 +88,6 @@ class PluginsPage extends Page
     // Confirmation target for modal actions
     public ?string $pendingPluginName = null;
 
-    /** @var list<string> Packages currently queued/installing from the marketplace. */
-    public array $installQueue = [];
-
-    // The marketplace package a review/report modal is currently targeting.
-    public string $feedbackPackage = '';
-
     public static function canAccess(): bool
     {
         return auth()->user()?->can('settings.manage') ?? false;
@@ -101,36 +108,12 @@ class PluginsPage extends Page
 
     protected function getViewData(): array
     {
-        $search = strtolower(trim($this->searchInstalled));
-
-        $filteredInstalled = array_values(array_filter(
-            $this->installed,
-            function (array $p) use ($search): bool {
-                $statusOk = match ($this->statusFilter) {
-                    'active' => (bool) $p['enabled'],
-                    'inactive' => ! (bool) $p['enabled'],
-                    'update' => $p['update_version'] !== null,
-                    default => true,
-                };
-                if (! $statusOk) {
-                    return false;
-                }
-                if ($search === '') {
-                    return true;
-                }
-
-                return str_contains(strtolower($p['display_name']), $search)
-                    || str_contains(strtolower($p['description']), $search)
-                    || str_contains(strtolower($p['author']), $search);
-            }
-        ));
+        $filteredInstalled = $this->filteredInstalled();
 
         $searchAvail = strtolower(trim($this->searchAvailable));
         $filteredAvailable = $searchAvail === '' ? $this->available : array_values(array_filter(
             $this->available,
-            fn (array $p): bool => str_contains(strtolower($p['display_name']), $searchAvail)
-                || str_contains(strtolower($p['description']), $searchAvail)
-                || str_contains(strtolower($p['author']), $searchAvail)
+            fn (array $p): bool => $this->matchesSearch($p, $searchAvail),
         ));
 
         $counts = [
@@ -140,14 +123,11 @@ class PluginsPage extends Page
             'update' => count(array_filter($this->installed, fn ($p) => $p['update_version'] !== null)),
         ];
 
-        $filteredNames = array_column($filteredInstalled, 'name');
+        $filteredNames = $this->currentFilteredNames();
         $allSelected = $filteredNames !== []
             && count(array_intersect($this->selectedPlugins, $filteredNames)) === count($filteredNames);
 
-        $installProgress = [];
-        foreach ($this->installQueue as $pkg) {
-            $installProgress[$pkg] = PluginInstaller::progress($pkg);
-        }
+        $installProgress = $this->installProgress();
 
         return compact('filteredInstalled', 'filteredAvailable', 'counts', 'filteredNames', 'allSelected', 'installProgress');
     }
@@ -194,9 +174,9 @@ class PluginsPage extends Page
         foreach ($names as $name) {
             try {
                 match ($action) {
-                    'activate' => app(PluginManager::class)->enable($name),
-                    'deactivate' => app(PluginManager::class)->disable($name),
-                    'delete' => app(PluginManager::class)->uninstall($name),
+                    'activate' => $this->pluginManager()->enable($name),
+                    'deactivate' => $this->pluginManager()->disable($name),
+                    'delete' => $this->pluginManager()->uninstall($name),
                     default => null,
                 };
             } catch (Throwable) {
@@ -213,7 +193,7 @@ class PluginsPage extends Page
 
         Notification::make()->title("{$count} plugin(s) {$label}.")->success()->send();
         $url = static::getUrl();
-        $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+        $this->replaceUrl($url, 400);
     }
 
     // ── Direct (non-confirmatory) plugin actions ───────────────────────────────
@@ -221,24 +201,30 @@ class PluginsPage extends Page
     public function enable(string $name): void
     {
         try {
-            app(PluginManager::class)->enable($name);
+            $this->pluginManager()->enable($name);
             Notification::make()->title('Plugin enabled.')->success()->send();
             $url = static::getUrl();
-            $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+            $this->replaceUrl($url, 400);
         } catch (PluginCompatibilityException $e) {
             Notification::make()->title('Incompatible plugin')->body($e->getMessage())->danger()->send();
         } catch (Throwable $e) {
             Notification::make()->title('Failed to enable plugin')->body($e->getMessage())->danger()->send();
+
+            // A failed install rolls its record back, but this component still
+            // renders the list from before — offering Enable/Uninstall for a
+            // plugin that no longer exists. Re-query so the ghost row is gone
+            // without the admin needing a hard refresh.
+            $this->refreshPlugins();
         }
     }
 
     public function disable(string $name): void
     {
         try {
-            app(PluginManager::class)->disable($name);
+            $this->pluginManager()->disable($name);
             Notification::make()->title('Plugin disabled.')->success()->send();
             $url = static::getUrl();
-            $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+            $this->replaceUrl($url, 400);
         } catch (Throwable $e) {
             Notification::make()->title('Failed to disable plugin')->body($e->getMessage())->danger()->send();
         }
@@ -257,19 +243,86 @@ class PluginsPage extends Page
                 $message = app(LicenseInstaller::class)->update($name);
                 Notification::make()->title($message)->success()->send();
                 $url = static::getUrl();
-                $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+                $this->replaceUrl($url, 400);
 
                 return;
             }
 
-            // Re-enable syncs the version from the manifest and re-runs any new migrations.
-            app(PluginManager::class)->enable($name);
+            // A plugin the marketplace has a newer version of lives on
+            // Packagist, not on this disk: re-enabling would re-read the
+            // version already installed and report success without changing
+            // anything, which is what this branch used to do. Fetching it is
+            // the same pinned `composer require` an install runs, so it goes
+            // through the same queue-with-inline-fallback machinery.
+            if ($this->marketplaceOffersUpdate($name)) {
+                // A plugin installed from a local folder cannot be moved to a
+                // release by Composer — that folder's repository outranks
+                // every other one, so the pinned require always dies with a
+                // resolver error nobody on the admin side can act on. Say what
+                // is going on and run nothing.
+                if (app(PathInstallDetector::class)->isPathInstalled($name)) {
+                    Notification::make()
+                        ->title(PathInstallDetector::noticeTitle())
+                        ->body(PathInstallDetector::noticeBody($this->installedDisplayName($name)))
+                        ->warning()
+                        ->persistent()
+                        ->send();
+
+                    return;
+                }
+
+                if (! app(PluginInstallStarter::class)->start($name, update: true)) {
+                    Notification::make()
+                        ->title("Can't update that")
+                        ->body('That is not a valid vendor/package name.')
+                        ->danger()
+                        ->send();
+
+                    return;
+                }
+
+                $this->trackInstall($name);
+
+                Notification::make()->title("Queued {$name} for update…")->send();
+
+                return;
+            }
+
+            // Nothing to fetch: the newer files are already on disk (a
+            // plugins-dev plugin someone replaced). Re-enable syncs the version
+            // from the manifest and re-runs any new migrations.
+            $this->pluginManager()->enable($name);
             Notification::make()->title('Plugin updated.')->success()->send();
             $url = static::getUrl();
-            $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+            $this->replaceUrl($url, 400);
         } catch (Throwable $e) {
+            // Logged as well as shown. A toast is gone in six seconds and lives
+            // only in the browser that saw it, so a failed update used to leave
+            // no trace anywhere on the server — which is exactly the evidence
+            // needed to work out why a licensed download was refused.
+            Log::warning('Plugin update failed.', [
+                'plugin' => $name,
+                'reason' => $e->getMessage(),
+            ]);
+
             Notification::make()->title('Update failed')->body($e->getMessage())->danger()->send();
         }
+    }
+
+    /**
+     * Whether the newer version is one the marketplace holds rather than one
+     * already sitting on disk. Reads the same check-in row the page's amber
+     * "Version X is available" banner is drawn from, so the button can never
+     * promise a fetch the catalog does not actually offer.
+     */
+    private function marketplaceOffersUpdate(string $name): bool
+    {
+        return UpdateCheck::query()
+            ->where('type', 'plugin')
+            ->where('slug', $name)
+            ->where('update_available', true)
+            ->whereNotNull('latest_version')
+            ->exists();
     }
 
     // ── Confirmation-gated actions ─────────────────────────────────────────────
@@ -304,7 +357,7 @@ class PluginsPage extends Page
             ->modalSubmitActionLabel('Allow & install')
             ->modalCancelActionLabel('Cancel')
             ->color('primary')
-            ->action(function (): void {
+            ->action(function (LicenseClient $licenses, LicenseInstaller $installer, MarketplaceClient $marketplace): void {
                 $package = $this->pendingPluginName ?? '';
                 $this->pendingPluginName = null;
 
@@ -312,294 +365,59 @@ class PluginsPage extends Page
                     return;
                 }
 
-                // Queue the install to run in the background; multiple installs
-                // are processed one at a time by the installer's lock.
-                InstallPluginJob::dispatch($package);
-
-                if (! in_array($package, $this->installQueue, true)) {
-                    $this->installQueue[] = $package;
+                // Licence-delivered rows (claimable, licence-gated, hosted
+                // zip) never reach Composer — see RoutesCatalogInstalls.
+                if ($this->startLicensedInstall($package, $licenses, $installer, $marketplace)) {
+                    return;
                 }
+
+                // Queue the install to run in the background; multiple installs
+                // are processed one at a time by the installer's lock. The
+                // starter also records the package, so pollInstalls() can run
+                // the install itself if no queue worker ever takes the job.
+                if (! app(PluginInstallStarter::class)->start($package)) {
+                    Notification::make()
+                        ->title("Can't install that")
+                        ->body('That is not a valid vendor/package name.')
+                        ->danger()
+                        ->send();
+
+                    return;
+                }
+
+                $this->trackInstall($package);
 
                 Notification::make()->title("Queued {$package} for installation…")->send();
             });
     }
 
-    public function requestReview(string $name): void
-    {
-        if (! $this->requireConnectedAccount()) {
-            return;
-        }
-
-        $this->feedbackPackage = $name;
-        $this->mountAction('review');
-    }
-
-    public function requestReport(string $name): void
-    {
-        if (! $this->requireConnectedAccount()) {
-            return;
-        }
-
-        $this->feedbackPackage = $name;
-        $this->mountAction('report');
-    }
-
-    /**
-     * Reviews and reports both require a connected Magna Account. Returns
-     * whether the caller may proceed; when not connected, points the admin
-     * at the Account Centre instead of opening the modal.
-     */
-    private function requireConnectedAccount(?string $because = null): bool
-    {
-        if (AccountCentreSettings::get()->connected) {
-            return true;
-        }
-
-        Notification::make()
-            ->title('Connect your Magna Account first')
-            ->body($because ?? 'Reviews and reports are tied to your Magna Account so they can be traced back to a real install.')
-            ->warning()
-            ->actions([
-                Action::make('connect')->label('Go to Magna Account')->url(AccountCentrePage::getUrl()),
-            ])
-            ->send();
-
-        return false;
-    }
-
-    /** Write-a-review sheet: star rating + optional name and text, sent to the marketplace. */
-    public function reviewAction(): Action
-    {
-        return Action::make('review')
-            ->modalHeading(fn (): string => 'Review '.$this->feedbackDisplayName())
-            ->modalIcon('heroicon-o-star')
-            ->modalSubmitActionLabel('Submit review')
-            ->form([
-                Select::make('stars')
-                    ->label('Your rating')
-                    ->options([5 => '★★★★★', 4 => '★★★★☆', 3 => '★★★☆☆', 2 => '★★☆☆☆', 1 => '★☆☆☆☆'])
-                    ->default(5)
-                    ->required()
-                    ->native(false),
-                TextInput::make('author')->label('Your name')->maxLength(255)->placeholder('Optional'),
-                Textarea::make('review')->label('Review')->rows(4)->maxLength(2000)->placeholder('What did you think of this plugin?'),
-            ])
-            ->action(function (array $data): void {
-                $package = $this->feedbackPackage;
-                $this->feedbackPackage = '';
-                if ($package === '') {
-                    return;
-                }
-
-                $ok = app(MarketplaceClient::class)->submitReview(
-                    $package,
-                    (int) $data['stars'],
-                    $data['review'] ?? null,
-                    $data['author'] ?? null,
-                );
-
-                $ok
-                    ? Notification::make()->title('Thanks for your review!')->success()->send()
-                    : Notification::make()->title("Couldn't submit your review")->body('The marketplace could not be reached. Please try again later.')->danger()->send();
-            });
-    }
-
-    /** Report-a-plugin sheet: a reason + optional details, sent to the marketplace operators. */
-    public function reportAction(): Action
-    {
-        return Action::make('report')
-            ->modalHeading(fn (): string => 'Report '.$this->feedbackDisplayName())
-            ->modalIcon('heroicon-o-flag')
-            ->modalIconColor('danger')
-            ->modalSubmitActionLabel('Submit report')
-            ->color('danger')
-            ->form([
-                Select::make('reason')
-                    ->label('Reason')
-                    ->options([
-                        'spam' => 'Spam or misleading',
-                        'malicious' => 'Malicious or unsafe',
-                        'broken' => "Doesn't work",
-                        'copyright' => 'Copyright violation',
-                        'other' => 'Other',
-                    ])
-                    ->required()
-                    ->native(false),
-                Textarea::make('details')->label('Details')->rows(3)->maxLength(2000)->placeholder('Optional — tell us what’s wrong.'),
-            ])
-            ->action(function (array $data): void {
-                $package = $this->feedbackPackage;
-                $this->feedbackPackage = '';
-                if ($package === '') {
-                    return;
-                }
-
-                $ok = app(MarketplaceClient::class)->reportPlugin(
-                    $package,
-                    (string) $data['reason'],
-                    $data['details'] ?? null,
-                );
-
-                $ok
-                    ? Notification::make()->title('Reported — thanks for flagging this.')->success()->send()
-                    : Notification::make()->title("Couldn't submit the report")->body('The marketplace could not be reached. Please try again later.')->danger()->send();
-            });
-    }
-
     // ── Storefront ────────────────────────────────────────────────────────────
+    // buy(), startTrial(), onOrderSettled() and requireConnectedAccount()
+    // live in ChecksOutWithRazorpay — this page only supplies its copy.
 
-    /**
-     * Open a checkout for a paid product.
-     *
-     * No price travels from here: the term is a name, the marketplace prices
-     * it, and the amount that comes back is only used to render the gateway
-     * window. This page never handles card data.
-     */
-    public function buy(string $package, string $term): void
+    protected function purchaseNeedsAccountBecause(): ?string
     {
-        if (! $this->requireConnectedAccount('Buying a plugin needs a Magna Account — that is who the licence belongs to.')) {
-            return;
-        }
-
-        if (! in_array($term, ['lifetime', 'annual'], true)) {
-            return;
-        }
-
-        $this->beginCheckout(app(LicenseClient::class)->checkout($package, $term), $package);
+        return 'Buying a plugin needs a Magna Account — that is who the licence belongs to.';
     }
 
-    /**
-     * The sale is real — install what was bought.
-     *
-     * A failure here is reported as a failure to INSTALL, never as a failure
-     * to buy: the licence is already in the account, and telling someone who
-     * has just paid that something "failed" without that distinction is how
-     * support tickets are made.
-     */
-    protected function onOrderSettled(int $licenseId, string $productSlug): void
+    protected function trialNeedsAccountBecause(): ?string
     {
-        try {
-            $message = app(LicenseInstaller::class)->installLicense($licenseId, $productSlug);
-        } catch (Throwable $e) {
-            Notification::make()
-                ->title('Purchased — but the install did not finish')
-                ->body($e->getMessage().' Your licence is safe; install it from the Magna Account page.')
-                ->warning()
-                ->send();
-
-            return;
-        }
-
-        app(MarketplaceClient::class)->clearCache();
-
-        Notification::make()->title($message)->success()->send();
-
-        $url = static::getUrl();
-        $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 800)');
+        return 'A trial is issued to your Magna Account, so connect one first.';
     }
 
-    /**
-     * Start a product's free trial straight from the catalog, then install
-     * it — a trial someone has to go and find on another page is a trial
-     * most people never start.
-     */
-    public function startTrial(string $package): void
+    private function installedDisplayName(string $name): string
     {
-        if (! $this->requireConnectedAccount('A trial is issued to your Magna Account, so connect one first.')) {
-            return;
-        }
+        $plugin = collect($this->installed)->firstWhere('name', $name);
+        $display = is_array($plugin) ? ($plugin['display_name'] ?? null) : null;
 
-        $client = app(LicenseClient::class);
-        $result = $client->startTrial($package);
-
-        if (($result['ok'] ?? false) !== true) {
-            Notification::make()
-                ->title('Trial could not be started')
-                ->body($result['message'] ?? 'The marketplace refused this trial.')
-                ->danger()
-                ->send();
-
-            return;
-        }
-
-        $client->forgetCache();
-
-        // The trial licence exists now, but its id is not in the reply — the
-        // wallet is the one place that knows it, and reading it back also
-        // proves the licence really landed.
-        $licenseId = $this->walletLicenseIdFor($package);
-
-        if ($licenseId === null) {
-            Notification::make()
-                ->title('Trial started')
-                ->body('Install it from the Magna Account page.')
-                ->success()
-                ->send();
-
-            return;
-        }
-
-        $this->onOrderSettled($licenseId, $package);
-    }
-
-    /** The wallet licence id for a product, or null when it is not there. */
-    private function walletLicenseIdFor(string $package): ?int
-    {
-        foreach (app(LicenseClient::class)->wallet() ?? [] as $licence) {
-            if (($licence['product_slug'] ?? null) === $package && is_numeric($licence['id'] ?? null)) {
-                return (int) $licence['id'];
-            }
-        }
-
-        return null;
-    }
-
-    private function feedbackDisplayName(): string
-    {
-        $plugin = collect($this->available)->firstWhere('name', $this->feedbackPackage);
-
-        return is_array($plugin) ? (string) ($plugin['display_name'] ?? $this->feedbackPackage) : $this->feedbackPackage;
-    }
-
-    /** Poll install progress for the queued packages; notify + reload when done. */
-    public function pollInstalls(): void
-    {
-        if ($this->installQueue === []) {
-            return;
-        }
-
-        $stillGoing = [];
-        $anyFinished = false;
-
-        foreach ($this->installQueue as $package) {
-            $state = PluginInstaller::progress($package)['state'];
-
-            if ($state === InstallState::Completed->value) {
-                Notification::make()->title("{$package} installed.")->success()->send();
-                $anyFinished = true;
-            } elseif ($state === InstallState::Failed->value) {
-                $message = PluginInstaller::progress($package)['message'];
-                Notification::make()->title("Couldn't install {$package}")->body($message)->danger()->send();
-                $anyFinished = true;
-            } else {
-                $stillGoing[] = $package;
-            }
-        }
-
-        $this->installQueue = $stillGoing;
-
-        // When everything finishes, reload so the installed list reflects reality.
-        if ($anyFinished && $this->installQueue === []) {
-            $url = static::getUrl();
-            $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 600)');
-        }
+        return is_string($display) && $display !== '' ? $display : $name;
     }
 
     private function pendingDisplayName(): string
     {
-        $plugin = collect($this->available)->firstWhere('name', $this->pendingPluginName ?? '');
+        $name = $this->availableField($this->pendingPluginName ?? '', 'display_name');
 
-        return is_array($plugin) ? (string) ($plugin['display_name'] ?? $this->pendingPluginName) : (string) $this->pendingPluginName;
+        return is_string($name) ? $name : ($this->pendingPluginName ?? '');
     }
 
     /** Android-style install sheet: what it does, the permissions it wants, and a trust notice. */
@@ -607,16 +425,28 @@ class PluginsPage extends Page
     {
         $plugin = collect($this->available)->firstWhere('name', $this->pendingPluginName ?? '');
         $permissions = is_array($plugin) && is_array($plugin['permissions'] ?? null) ? $plugin['permissions'] : [];
+        $official = is_array($plugin) && ($plugin['official'] ?? false) === true;
+        $verified = is_array($plugin) && ($plugin['verified'] ?? false) === true;
 
         $html = '<p class="text-sm text-gray-600 dark:text-gray-300">This plugin will be downloaded from the marketplace, then enabled on your site.</p>';
+
+        // Licence-delivered: the install claims a zero-cost licence into the
+        // connected Magna Account first, so say so before the click.
+        if (is_array($plugin) && ($plugin['claimable'] ?? false) === true) {
+            $html .= '<p class="mt-2 text-sm text-gray-600 dark:text-gray-300">A free licence is added to your connected Magna Account, which delivers the download.</p>';
+        }
 
         $html .= '<div class="mt-4"><p class="text-sm font-semibold text-gray-900 dark:text-white mb-1.5">Permissions requested</p>';
         if ($permissions !== []) {
             $items = '';
             foreach ($permissions as $permission) {
+                if (! is_string($permission)) {
+                    continue;
+                }
+
                 $items .= '<li class="flex items-center gap-2 text-sm text-gray-700 dark:text-gray-300">'
                     .'<svg class="w-4 h-4 text-primary-500 shrink-0" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd"/></svg>'
-                    .'<code class="font-mono">'.e((string) $permission).'</code></li>';
+                    .'<code class="font-mono">'.e($permission).'</code></li>';
             }
             $html .= '<ul class="space-y-1.5">'.$items.'</ul>';
         } else {
@@ -624,13 +454,38 @@ class PluginsPage extends Page
         }
         $html .= '</div>';
 
-        $html .= <<<'HTML'
+        // The trust notice matches what the marketplace actually asserts about
+        // the publisher. Official = the registry itself vouches for the
+        // developer account (badge granted by the operator, never inferred
+        // from the vendor prefix) — warning it against itself just teaches
+        // admins to ignore the real warning. Everything else keeps the full
+        // third-party caution, with the "identity checked" nuance for
+        // verified publishers.
+        if ($official) {
+            $html .= <<<'HTML'
+                <div class="mt-4 rounded-lg border border-success-300 dark:border-success-700 bg-success-50 dark:bg-success-950/30 px-4 py-3 flex gap-3">
+                    <svg class="w-5 h-5 text-success-500 dark:text-success-400 shrink-0 mt-0.5" viewBox="0 0 20 20" fill="currentColor">
+                        <path fill-rule="evenodd" d="M16.403 12.652a3 3 0 000-5.304 3 3 0 00-3.75-3.751 3 3 0 00-5.305 0 3 3 0 00-3.751 3.75 3 3 0 000 5.305 3 3 0 003.75 3.751 3 3 0 005.305 0 3 3 0 003.751-3.75zm-2.546-4.46a.75.75 0 00-1.214-.883l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z" clip-rule="evenodd"/>
+                    </svg>
+                    <div class="text-sm text-success-800 dark:text-success-200">
+                        <p class="font-semibold mb-0.5">Official plugin</p>
+                        <p class="text-success-700 dark:text-success-300">Published by the marketplace's own team. Like every plugin it runs with full application access.</p>
+                    </div>
+                </div>
+            HTML;
+
+            return new HtmlString($html);
+        }
+
+        $heading = $verified ? 'Third-party plugin — verified publisher' : 'Third-party plugin';
+
+        $html .= <<<HTML
             <div class="mt-4 rounded-lg border border-warning-300 dark:border-warning-700 bg-warning-50 dark:bg-warning-950/30 px-4 py-3 flex gap-3">
                 <svg class="w-5 h-5 text-warning-500 dark:text-warning-400 shrink-0 mt-0.5" viewBox="0 0 20 20" fill="currentColor">
                     <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd"/>
                 </svg>
                 <div class="text-sm text-warning-800 dark:text-warning-200">
-                    <p class="font-semibold mb-0.5">Third-party plugin</p>
+                    <p class="font-semibold mb-0.5">{$heading}</p>
                     <p class="text-warning-700 dark:text-warning-300">Once enabled it runs with <strong>full application access</strong> — it can read your database, files, and environment. Only install plugins you trust.</p>
                 </div>
             </div>
@@ -644,15 +499,22 @@ class PluginsPage extends Page
         return Action::make('uninstall')
             ->requiresConfirmation()
             ->modalHeading('Uninstall plugin')
-            ->modalDescription('The plugin record will be removed. Database tables are preserved.')
+            ->modalDescription('The plugin files are deleted from this site and its Composer entry removed. Database tables and their data are preserved — reinstalling the plugin picks them up again.')
             ->modalSubmitActionLabel('Uninstall')
             ->color('danger')
             ->action(function (): void {
                 try {
-                    app(PluginManager::class)->uninstall($this->pendingPluginName ?? '');
+                    $this->pluginManager()->uninstall($this->pendingPluginName ?? '', removeFiles: true);
                     Notification::make()->title('Plugin uninstalled.')->success()->send();
                     $url = static::getUrl();
-                    $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+                    $this->replaceUrl($url, 400);
+                } catch (PluginNotFoundException) {
+                    // The record is already gone — typically a failed install
+                    // that rolled itself back while this page still showed the
+                    // row. The outcome the admin wanted is already true; the
+                    // "run composer require" wording would only mislead here.
+                    Notification::make()->title('Plugin already removed — refreshing the list.')->success()->send();
+                    $this->refreshPlugins();
                 } catch (Throwable $e) {
                     Notification::make()->title('Uninstall failed')->body($e->getMessage())->danger()->send();
                 } finally {
@@ -666,15 +528,19 @@ class PluginsPage extends Page
         return Action::make('purge')
             ->requiresConfirmation()
             ->modalHeading('Purge plugin data')
-            ->modalDescription('Removes the plugin record AND drops its database tables. This cannot be undone.')
+            ->modalDescription('Deletes the plugin files AND drops every database table it created, with all their data. This cannot be undone.')
             ->modalSubmitActionLabel('Delete everything')
             ->color('danger')
             ->action(function (): void {
                 try {
-                    app(PluginManager::class)->uninstall($this->pendingPluginName ?? '', purge: true);
+                    $this->pluginManager()->uninstall($this->pendingPluginName ?? '', purge: true, removeFiles: true);
                     Notification::make()->title('Plugin purged.')->success()->send();
                     $url = static::getUrl();
-                    $this->js('setTimeout(function(){ window.location.replace('.json_encode($url).'); }, 400)');
+                    $this->replaceUrl($url, 400);
+                } catch (PluginNotFoundException) {
+                    // See uninstallAction(): the row was stale, nothing to purge.
+                    Notification::make()->title('Plugin already removed — refreshing the list.')->success()->send();
+                    $this->refreshPlugins();
                 } catch (Throwable $e) {
                     Notification::make()->title('Purge failed')->body($e->getMessage())->danger()->send();
                 } finally {
@@ -687,111 +553,76 @@ class PluginsPage extends Page
 
     public function refreshPlugins(): void
     {
-        // Surface any pre-bundled (vendor/) plugins that were never installed
-        // through the marketplace/zip flow, so they appear here and can be
-        // enabled. Idempotent; only creates missing rows, always disabled.
-        app(PluginManager::class)->syncDiscovered();
+        // All the merge rules (records × discovery × update checks × the
+        // marketplace catalog) live in PluginCatalogView; the page only
+        // holds the snapshot. The old inline version resolved PluginManager
+        // three times and — via a closure that forgot to import
+        // $licenseBlocked — silently never rendered the renew prompt.
+        $snapshot = app(PluginCatalogView::class)->build();
 
-        $records = PluginRecord::query()->orderBy('display_name')->get();
-        $installedNames = $records->pluck('name')->all();
+        $this->installed = $snapshot->installed;
+        $this->available = $snapshot->available;
+        $this->marketplaceUnreachable = $snapshot->marketplaceUnreachable;
+    }
 
-        // Map discovered plugin versions for update detection
-        $discoveredVersions = collect(app(PluginManager::class)->discover())
-            ->keyBy(fn (PluginInfo $info): string => $info->manifest->name)
-            ->map(fn (PluginInfo $info): string => $info->manifest->version)
-            ->all();
+    /**
+     * Drop the cached catalog, ask the marketplace again, and check for
+     * updates. The catalog is cached for an hour (a plugin published minutes
+     * ago is absent until the TTL lapses), and the "Update now" banners read
+     * update_checks rows that only a check-in writes — on its 12-hour
+     * schedule. This button is how an admin says "ask again now" for both.
+     */
+    public function refreshCatalog(MarketplaceClient $marketplace, UpdateCheckClient $updates): void
+    {
+        $marketplace->clearCache();
+        $this->refreshPlugins();
 
-        $bootedPlugins = app(PluginManager::class)->getEnabled();
+        // A dead network or a throttled manager degrades to a catalog-only
+        // refresh with a warning — never a broken page.
+        try {
+            $checkedIn = $updates->checkIn() !== null;
+        } catch (Throwable) {
+            $checkedIn = false;
+        }
 
-        // Updates a licence no longer covers. The marketplace deliberately
-        // reports these as NOT available (the download would be refused), so
-        // without this the admin would simply never hear that a newer version
-        // exists — the worst way to learn a licence lapsed.
-        $licenseBlocked = UpdateCheck::query()
-            ->where('type', 'plugin')
-            ->where('license_required', true)
-            ->pluck('latest_version', 'slug')
-            ->all();
+        if ($this->marketplaceUnreachable || ! $checkedIn) {
+            Notification::make()
+                ->title('Could not reach the marketplace — showing what is known.')
+                ->warning()
+                ->send();
 
-        $this->installed = $records->map(function (PluginRecord $r) use ($discoveredVersions, $bootedPlugins): array {
-            $settingsUrl = null;
-            $booted = $bootedPlugins[$r->name] ?? null;
-            if ($booted instanceof RegistersSettingsPages) {
-                $pages = $booted->settingsPages();
-                if ($pages !== []) {
-                    try {
-                        $settingsUrl = $pages[0]::getUrl();
-                    } catch (Throwable) {
-                    }
-                }
-            }
+            return;
+        }
 
-            $icon = is_array($r->manifest) ? ($r->manifest['icon'] ?? null) : null;
+        $updatesFound = UpdateCheck::pluginsWithUpdates()->count();
 
-            return [
-                'name' => $r->name,
-                'display_name' => $r->display_name,
-                'version' => $r->version,
-                'enabled' => $r->enabled,
-                'description' => is_array($r->manifest) ? (string) ($r->manifest['description'] ?? '') : '',
-                'author' => is_array($r->manifest) ? (string) ($r->manifest['author'] ?? '') : '',
-                'source' => str_contains(str_replace('\\', '/', (string) $r->base_path), '/plugins-dev/')
-                    ? 'plugins-dev/'
-                    : 'Composer',
-                'update_version' => isset($discoveredVersions[$r->name]) && $discoveredVersions[$r->name] !== $r->version
-                    ? $discoveredVersions[$r->name]
-                    : null,
-                'settings_url' => $settingsUrl,
-                // magna.json's optional "icon" field, served through PluginIconController;
-                // null when the plugin declared none — the view falls back to a letter avatar.
-                'icon_url' => is_string($icon) && $icon !== '' ? route('plugins.icon', explode('/', $r->name, 2)) : null,
-                // Set when a newer version exists that this site's licence
-                // does not entitle it to — rendered as a renew prompt rather
-                // than an Update button that cannot work.
-                'license_blocked_version' => $licenseBlocked[$r->name] ?? null,
-            ];
-        })->values()->all();
-
-        // "Add New" is the marketplace: browse the official catalog (not yet installed).
-        $marketplace = app(MarketplaceClient::class);
-        $catalog = $marketplace->plugins();
-        $this->marketplaceUnreachable = $catalog === [] && $marketplace->wasUnreachable();
-
-        $this->available = collect($catalog)
-            ->reject(fn (PluginListing $l): bool => in_array($l->package, $installedNames, true))
-            ->map(fn (PluginListing $l): array => [
-                'name' => $l->package,
-                'display_name' => $l->name,
-                'version' => $l->version,
-                'description' => $l->shortDescription,
-                'author' => $l->author ?? '',
-                'source' => 'Marketplace',
-                'icon' => $l->icon,
-                'permissions' => $l->permissions,
-                'rating' => $l->rating,
-                'ratings_count' => $l->ratingsCount,
-                'website' => $l->website,
-                // Commerce. A paid product is not installable by Composer —
-                // it is bought here, and the licence is what fetches the
-                // bytes. `prices` is term => minor units.
-                'is_paid' => $l->isPaid(),
-                'currency' => $l->currency,
-                'prices' => $l->prices,
-                'trial_enabled' => $l->trialEnabled && $l->isPaid(),
-                'trial_days' => $l->trialDays,
-                'seat_limit' => $l->seatLimit,
-            ])->values()->all();
+        Notification::make()
+            ->title('Catalog refreshed — '.count($this->available).' available to install.')
+            ->body(match (true) {
+                $updatesFound === 1 => 'One installed plugin has an update.',
+                $updatesFound > 1 => $updatesFound.' installed plugins have updates.',
+                default => 'All installed plugins are up to date.',
+            })
+            ->success()
+            ->send();
     }
 
     // ── Internal helpers ──────────────────────────────────────────────────────
 
-    /** Returns the names of plugins currently visible in the filtered installed table. */
-    private function currentFilteredNames(): array
+    /**
+     * The installed rows after the status filter and search — one filter for
+     * the table, the bulk-action name list and the select-all state, which
+     * previously each carried their own copy.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function filteredInstalled(): array
     {
-        $q = strtolower(trim($this->searchInstalled));
+        $search = strtolower(trim($this->searchInstalled));
 
-        return array_column(
-            array_filter($this->installed, function (array $p) use ($q): bool {
+        return array_values(array_filter(
+            $this->installed,
+            function (array $p) use ($search): bool {
                 $statusOk = match ($this->statusFilter) {
                     'active' => (bool) $p['enabled'],
                     'inactive' => ! (bool) $p['enabled'],
@@ -799,15 +630,58 @@ class PluginsPage extends Page
                     default => true,
                 };
 
-                if (! $statusOk || $q === '') {
+                if (! $statusOk || $search === '') {
                     return $statusOk;
                 }
 
-                return str_contains(strtolower($p['display_name']), $q)
-                    || str_contains(strtolower($p['description']), $q)
-                    || str_contains(strtolower($p['author']), $q);
-            }),
-            'name'
-        );
+                return $this->matchesSearch($p, $search);
+            },
+        ));
+    }
+
+    /**
+     * Case-insensitive search over the fields both plugin lists show.
+     *
+     * @param  array<string, mixed>  $plugin
+     */
+    private function matchesSearch(array $plugin, string $query): bool
+    {
+        foreach (['display_name', 'description', 'author'] as $key) {
+            $value = $plugin[$key] ?? null;
+
+            if (is_string($value) && str_contains(strtolower($value), $query)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Returns the names of plugins currently visible in the filtered installed table.
+     *
+     * @return list<string>
+     */
+    private function currentFilteredNames(): array
+    {
+        $names = [];
+
+        foreach ($this->filteredInstalled() as $plugin) {
+            if (is_string($plugin['name'] ?? null)) {
+                $names[] = $plugin['name'];
+            }
+        }
+
+        return $names;
+    }
+
+    /**
+     * One resolution point for the lifecycle manager — a Livewire page has no
+     * constructor injection for actions, and each inline app() call counts
+     * against the app() ratchet.
+     */
+    private function pluginManager(): PluginManager
+    {
+        return app(PluginManager::class);
     }
 }

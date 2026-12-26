@@ -7,6 +7,8 @@ namespace Magna\Licensing;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Response;
+use Illuminate\Routing\Controller;
+use Illuminate\Support\Facades\Gate;
 use Magna\Admin\Pages\AccountCentrePage;
 use RuntimeException;
 
@@ -18,11 +20,10 @@ use RuntimeException;
  * group; none of them accept a licence key from anywhere but the signed-in
  * admin's own form.
  */
-class LicenseController
+class LicenseController extends Controller
 {
     public function __construct(
         private readonly LicenseClient $client,
-        private readonly LicenseStore $store,
         private readonly LicenseInstaller $installer,
         private readonly LicenseGuard $guard,
     ) {}
@@ -42,7 +43,7 @@ class LicenseController
      */
     public function redeem(Request $request): RedirectResponse
     {
-        $this->authorize();
+        Gate::authorize('licensing.manage');
 
         $data = $request->validate([
             'key' => ['required', 'string', 'max:64'],
@@ -86,7 +87,7 @@ class LicenseController
      */
     public function install(Request $request): RedirectResponse
     {
-        $this->authorize();
+        Gate::authorize('licensing.manage');
 
         $data = $request->validate([
             'license_id' => ['required', 'integer'],
@@ -105,7 +106,7 @@ class LicenseController
     /** Start a product's free trial, into the connected account's wallet (§7). */
     public function startTrial(Request $request): RedirectResponse
     {
-        $this->authorize();
+        Gate::authorize('licensing.manage');
 
         $data = $request->validate([
             'product_slug' => ['required', 'string', 'max:255'],
@@ -121,7 +122,7 @@ class LicenseController
     /** Pull and install the newest entitled version (W5). */
     public function update(Request $request): RedirectResponse
     {
-        $this->authorize();
+        Gate::authorize('licensing.manage');
 
         $data = $request->validate([
             'product_slug' => ['required', 'string', 'max:255'],
@@ -136,37 +137,10 @@ class LicenseController
         return $this->ok($message);
     }
 
-    /**
-     * Release this site's seat so the licence can be moved to another domain
-     * (§6.3). The local cache is cleared regardless of whether the server
-     * call succeeded — a site must always be able to forget its own licence,
-     * the same rule Account Centre's disconnect follows.
-     */
-    public function deactivate(Request $request): RedirectResponse
-    {
-        $this->authorize();
-
-        $data = $request->validate([
-            'product_slug' => ['required', 'string', 'max:255'],
-        ]);
-
-        $entry = $this->store->get($data['product_slug']);
-
-        if ($entry === null) {
-            return $this->fail('No licence for that product is active on this site.');
-        }
-
-        $released = $this->client->deactivate($entry->token);
-        $this->store->forget($data['product_slug']);
-
-        // Forgetting the entry also clears any licensing-imposed lock; the
-        // plugin is now simply an unlicensed local install, which the gate
-        // does not block (free plugins have no entry either).
-
-        return $this->ok($released
-            ? 'Licence released — the seat is free to use on another domain.'
-            : 'Licence removed from this site. The seat could not be released remotely; release it from your account page.');
-    }
+    // deactivate() and releaseSite() are deliberately gone (with their
+    // routes): seats are managed on the marketplace, and a release action in
+    // a site's admin let one signed-in admin unlicense every other domain on
+    // the key.
 
     /**
      * Force the ~daily phone-home now, from the admin — and enforce what it
@@ -176,7 +150,7 @@ class LicenseController
      */
     public function verifyNow(LicenseEnforcer $enforcer): RedirectResponse
     {
-        $this->authorize();
+        Gate::authorize('licensing.manage');
 
         $count = $this->guard->refreshAll();
         $result = $enforcer->sync();
@@ -206,7 +180,7 @@ class LicenseController
      */
     public function invoice(int $invoice): Response|RedirectResponse
     {
-        $this->authorize();
+        Gate::authorize('licensing.manage');
 
         $document = $this->client->invoiceDocument($invoice);
 
@@ -220,18 +194,16 @@ class LicenseController
         ]);
     }
 
-    /**
-     * `licensing.manage`, not `settings.view` — these actions download and
-     * enable third-party code on this server, so a read-only settings role
-     * (support, auditor) must not reach them, and neither should a settings
-     * administrator who was never granted licensing explicitly. Invoice
-     * download rides the same permission: it streams the account's billing
-     * records, which are no less sensitive than the wallet itself.
+    /*
+     * `licensing.manage`, not `settings.view` — every action above downloads
+     * or enables third-party code on this server, so a read-only settings
+     * role (support, auditor) must not reach them, and neither should a
+     * settings administrator who was never granted licensing explicitly.
+     * Invoice download rides the same permission: it streams the account's
+     * billing records, no less sensitive than the wallet itself. The calls
+     * are inline per action (not a private wrapper) so the mechanical
+     * every-action-authorizes guard can see them.
      */
-    private function authorize(): void
-    {
-        abort_unless(auth()->user()?->can('licensing.manage') ?? false, 403);
-    }
 
     private function ok(string $message): RedirectResponse
     {

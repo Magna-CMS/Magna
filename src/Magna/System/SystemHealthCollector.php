@@ -11,6 +11,8 @@ use Laravel\Octane\OctaneServiceProvider;
 use Magna\Backup\BackupRun;
 use Magna\Marketplace\Marketplace;
 use Magna\Settings\BackupSettings;
+use Magna\Support\Runtime;
+use Magna\Updater\CoreWritability;
 use Throwable;
 
 /**
@@ -231,7 +233,7 @@ final class SystemHealthCollector
             ];
         }
 
-        if (config('app.trusted_proxies') === '*') {
+        if (config('trustedproxy.proxies') === '*') {
             $warnings[] = [
                 'label' => 'All proxies are trusted (TRUSTED_PROXIES=*)',
                 'help' => 'X-Forwarded-For is accepted from any client, so the IP recorded in the audit log and used for login brute-force throttling can be set by the attacker. Correct for a single trusted reverse proxy that strips inbound forwarding headers; replace with an explicit CIDR list otherwise.',
@@ -259,7 +261,7 @@ final class SystemHealthCollector
         $warnings = [];
 
         $octaneInstalled = class_exists(OctaneServiceProvider::class);
-        $octaneRunning = filter_var(getenv('LARAVEL_OCTANE'), FILTER_VALIDATE_BOOLEAN);
+        $octaneRunning = Runtime::isOctane();
 
         if (! $octaneRunning) {
             $warnings[] = [
@@ -278,6 +280,18 @@ final class SystemHealthCollector
             ];
         }
 
+        // Permissions drift after install (host migration, a hardening script, a
+        // stray chown), so this is checked here too and not only on the
+        // installer's requirements screen.
+        $writability = new CoreWritability(base_path());
+        $updateBlocker = $writability->summary();
+        if ($updateBlocker !== null) {
+            $warnings[] = [
+                'label' => 'Core files are not writable — one-click updates will refuse to run',
+                'help' => $updateBlocker.'. '.($writability->remedy() ?? '').' Until it is fixed, a new version has to be applied by re-uploading the release archive over this install.',
+            ];
+        }
+
         $queueConnection = $this->configString('queue.default', 'sync');
         if ($queueConnection === 'sync') {
             $warnings[] = [
@@ -287,7 +301,7 @@ final class SystemHealthCollector
         } elseif ($queueConnection === 'database') {
             $warnings[] = [
                 'label' => 'Queue connection is "database", not Redis',
-                'help' => 'Works, but Redis has lower overhead for a production queue. Also confirm a "php artisan queue:work" process is actually running and supervised — queued jobs silently pile up otherwise.',
+                'help' => 'Works, but Redis has lower overhead for a production queue. Jobs are drained every minute by the cron scheduler even without a worker; a supervised "php artisan queue:work" process just picks them up faster.',
             ];
         }
 
@@ -325,12 +339,27 @@ final class SystemHealthCollector
         }
     }
 
+    /**
+     * Write a value and read it back, which is the only check that proves the
+     * cache is actually usable rather than merely configured.
+     *
+     * The probe value is a fresh random string, and both halves of that
+     * matter. A string because Redis does not round-trip a number as one:
+     * RedisStore stores anything numeric verbatim rather than serialising it,
+     * and hands it back as the string "1" — so the old `=== 1` was false on
+     * every working Redis install, and Magna reported "Cache connection
+     * failed" on a cache that was fine. Fresh each call because a constant
+     * value cannot tell a successful write apart from a leftover read of the
+     * previous one.
+     */
     public function cacheStatus(): string
     {
         try {
-            Cache::put('magna_health_check', 1, 5);
+            $probe = bin2hex(random_bytes(8));
 
-            return Cache::get('magna_health_check') === 1 ? 'ok' : 'error';
+            Cache::put('magna_health_check', $probe, 5);
+
+            return Cache::get('magna_health_check') === $probe ? 'ok' : 'error';
         } catch (Throwable) {
             return 'error';
         }

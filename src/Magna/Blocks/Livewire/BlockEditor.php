@@ -7,20 +7,21 @@ namespace Magna\Blocks\Livewire;
 use Illuminate\Contracts\View\View;
 use Illuminate\Support\Str;
 use Livewire\Attributes\Modelable;
+use Livewire\Attributes\On;
 use Livewire\Component;
+use Magna\Blocks\BlockField;
 use Magna\Blocks\BlockRegistry;
+use Magna\Blocks\Contracts\GuardsDocumentEdits;
+use Magna\Media\Media;
+use Magna\Media\MediaUrlResolver;
 use RuntimeException;
 
 /**
  * Livewire block editor component for the Section → Column → Block page tree.
  *
- * Embedded in the Filament entry form as a custom field.  The host form passes
- * the current blocks_data JSON string via the @modelable wire:model binding.
- *
- * Usage in Filament form schema:
- *
- *   \Filament\Forms\Components\Livewire::make(BlockEditor::class)
- *       ->key('block-editor')
+ * Not on the entry form: BlocksField puts a notice there, and that form must
+ * never bind this to wire:model, or every Save rewrites the document. A host
+ * passes the blocks_data JSON string through the @modelable binding or mount().
  *
  * The component fires 'blockEditorUpdated' (dispatch to parent) with the
  * serialised blocks_data whenever a save is triggered.
@@ -33,6 +34,8 @@ use RuntimeException;
  */
 class BlockEditor extends Component
 {
+    use Concerns\RendersEditorChrome;
+
     /**
      * The serialised blocks_data JSON string.
      * Marked @modelable so Filament's Livewire form component can bind the field
@@ -54,6 +57,12 @@ class BlockEditor extends Component
     /** Whether the entry is currently published (affects autosave path) */
     public bool $isPublished = false;
 
+    /**
+     * Who else holds this document's edit lock, or null when we do (or when
+     * no lock provider is installed). Set at mount; save() re-checks live.
+     */
+    public ?string $lockedBy = null;
+
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     /**
@@ -68,6 +77,14 @@ class BlockEditor extends Component
         $source = $blocksData !== '' ? $blocksData : $this->blocksData;
         $decoded = json_decode($source, true) ?: [];
         $this->sections = $this->normalizeTokenOverridesForEditor($decoded);
+
+        // Share the document lock with the visual builder when a provider
+        // is installed (magna-cms/pages binds one) — two editors, one lock.
+        if ($entryId !== '' && app()->bound(GuardsDocumentEdits::class)) {
+            $lock = app(GuardsDocumentEdits::class)
+                ->acquire($entryId, auth()->user());
+            $this->lockedBy = $lock['mine'] ? null : $lock['holderName'];
+        }
     }
 
     /**
@@ -330,6 +347,139 @@ class BlockEditor extends Component
         $this->sections[$sectionIndex]['columns'][$columnIndex]['blocks'][$blockIndex]['data'][$fieldHandle] = $value;
     }
 
+    // ── Repeater fields ───────────────────────────────────────────────────────
+
+    public function addRepeaterItem(int $sectionIndex, int $columnIndex, int $blockIndex, string $fieldHandle): void
+    {
+        $field = $this->repeaterField($sectionIndex, $columnIndex, $blockIndex, $fieldHandle);
+        if ($field === null) {
+            return;
+        }
+
+        $items = $this->sections[$sectionIndex]['columns'][$columnIndex]['blocks'][$blockIndex]['data'][$fieldHandle] ?? [];
+        if (! is_array($items) || ! array_is_list($items)) {
+            $items = [];
+        }
+
+        if (count($items) >= BlockField::MAX_REPEATER_ITEMS) {
+            return;
+        }
+
+        $item = [];
+        foreach ($field->fields as $itemField) {
+            $item[$itemField->handle] = $itemField->default
+                ?? ($itemField->type === 'boolean' ? false : '');
+        }
+
+        $items[] = $item;
+        $this->sections[$sectionIndex]['columns'][$columnIndex]['blocks'][$blockIndex]['data'][$fieldHandle] = $items;
+    }
+
+    public function removeRepeaterItem(int $sectionIndex, int $columnIndex, int $blockIndex, string $fieldHandle, int $itemIndex): void
+    {
+        if ($this->repeaterField($sectionIndex, $columnIndex, $blockIndex, $fieldHandle) === null) {
+            return;
+        }
+
+        $items = $this->sections[$sectionIndex]['columns'][$columnIndex]['blocks'][$blockIndex]['data'][$fieldHandle] ?? [];
+        if (! is_array($items) || ! isset($items[$itemIndex])) {
+            return;
+        }
+
+        array_splice($items, $itemIndex, 1);
+        $this->sections[$sectionIndex]['columns'][$columnIndex]['blocks'][$blockIndex]['data'][$fieldHandle] = array_values($items);
+    }
+
+    /**
+     * The block's repeater field definition for a handle, or null when the
+     * block/field is unknown or not a repeater (guards Livewire calls).
+     */
+    private function repeaterField(int $sectionIndex, int $columnIndex, int $blockIndex, string $fieldHandle): ?BlockField
+    {
+        $block = $this->sections[$sectionIndex]['columns'][$columnIndex]['blocks'][$blockIndex] ?? null;
+        if (! is_array($block)) {
+            return null;
+        }
+
+        $definition = app(BlockRegistry::class)->get($block['block']);
+        if ($definition === null) {
+            return null;
+        }
+
+        $field = $definition->field($fieldHandle);
+
+        return $field !== null && $field->type === 'repeater' ? $field : null;
+    }
+
+    // ── Media fields ──────────────────────────────────────────────────────────
+
+    /**
+     * Receive a selection from the global media-picker modal
+     * (<livewire:magna-media-picker />). The blade dispatches
+     * magna:open-media-picker with target "block-field:{si}:{ci}:{bi}:{handle}";
+     * the id echoed back here is the Media ULID block views resolve
+     * (see resources/views/blocks/image.blade.php — media is stored by id,
+     * never by disk path, so documents stay portable).
+     */
+    #[On('magna:media-selected')]
+    public function onMediaSelected(string $path, string $url, string $disk, string $target, string $id = ''): void
+    {
+        if (! str_starts_with($target, 'block-field:')) {
+            return; // a different picker consumer's selection
+        }
+
+        $parts = explode(':', $target);
+        if (count($parts) !== 5 || $id === '') {
+            return;
+        }
+
+        [, $si, $ci, $bi, $fieldHandle] = $parts;
+        if (! ctype_digit($si) || ! ctype_digit($ci) || ! ctype_digit($bi) || $fieldHandle === '') {
+            return;
+        }
+
+        $this->updateBlockData((int) $si, (int) $ci, (int) $bi, $fieldHandle, $id);
+    }
+
+    public function clearMediaField(int $sectionIndex, int $columnIndex, int $blockIndex, string $fieldHandle): void
+    {
+        $this->updateBlockData($sectionIndex, $columnIndex, $blockIndex, $fieldHandle, null);
+    }
+
+    /**
+     * Thumbnail URL for a stored media value (Media ULID), or null when the
+     * value is empty, unknown, or not an image. Used by the editor blade for
+     * the field preview.
+     */
+    public function mediaThumbUrl(mixed $mediaId): ?string
+    {
+        $media = $this->findMedia($mediaId);
+        if ($media === null || ! $media->isImage()) {
+            return null;
+        }
+
+        return app(MediaUrlResolver::class)->publicUrl($media, 'thumb');
+    }
+
+    /** Human label for a stored media value, or null when unresolvable. */
+    public function mediaLabel(mixed $mediaId): ?string
+    {
+        $media = $this->findMedia($mediaId);
+
+        return $media !== null
+            ? (filled($media->title) ? (string) $media->title : $media->original_filename)
+            : null;
+    }
+
+    private function findMedia(mixed $mediaId): ?Media
+    {
+        if (! is_string($mediaId) || $mediaId === '') {
+            return null;
+        }
+
+        return Media::query()->find($mediaId);
+    }
+
     // ── Serialise & save ──────────────────────────────────────────────────────
 
     /**
@@ -369,6 +519,25 @@ class BlockEditor extends Component
      */
     public function save(): void
     {
+        // Re-checked live, not from the mount-time flag: the lock may have
+        // been taken over (or gone stale and been reacquired) while this
+        // screen sat open. Refusing here keeps the stale serialisation out
+        // of the modelable property, so a form save cannot overwrite what
+        // the lock holder is editing.
+        if ($this->entryId !== '' && app()->bound(GuardsDocumentEdits::class)) {
+            $guard = app(GuardsDocumentEdits::class);
+            if (! $guard->holds($this->entryId, auth()->user())) {
+                $lock = $guard->acquire($this->entryId, auth()->user());
+                if (! $lock['mine']) {
+                    $this->lockedBy = $lock['holderName'];
+                    $this->saveStatus = 'Not saved — '.($lock['holderName'] ?? 'another editor').' is editing this page.';
+
+                    return;
+                }
+                $this->lockedBy = null;
+            }
+        }
+
         $this->saveStatus = 'Saving…';
         $this->blocksData = $this->serialise();
         $this->dispatch('blockEditorUpdated', blocksData: $this->blocksData);
@@ -407,6 +576,7 @@ class BlockEditor extends Component
             'sections' => $this->sections,
             'availableBlocks' => $this->availableBlocks(),
             'saveStatus' => $this->saveStatus,
+            'documentPreviewUrl' => $this->documentPreviewUrl(),
         ]);
     }
 }

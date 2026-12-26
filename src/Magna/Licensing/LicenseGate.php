@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Magna\Licensing;
 
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 
 /**
  * The boot-time licence check — deliberately OFFLINE.
@@ -24,10 +25,40 @@ class LicenseGate
 {
     public function __construct(private readonly LicenseStore $store) {}
 
-    /** True when this plugin must not load — its licence has ended or been withdrawn. */
-    public function isLocked(string $productSlug): bool
+    /**
+     * True when this plugin must not load — its licence has ended, been
+     * withdrawn, or (for a plugin that arrived through the licensed download
+     * path) is simply gone.
+     */
+    public function isLocked(string $productSlug, bool $requiresLicense = false): bool
     {
-        return $this->stateOf($productSlug) === LicenseState::Locked;
+        return $this->stateOf($productSlug, $requiresLicense) === LicenseState::Locked;
+    }
+
+    /**
+     * isLocked(), said out loud — the answer bootEnabledPlugins() filters on.
+     *
+     * The skip used to be the only silent one in the boot path, and silence
+     * here is expensive. Under Octane the filter runs once per WORKER, so a
+     * worker that boots while the licence cache reads empty — mid-rewrite by
+     * the verify, a torn settings-cache read — serves without the plugin for
+     * its whole life. With cached routes the plugin's routes still resolve,
+     * and every policy-gated request answers a bare "This action is
+     * unauthorized." with nothing anywhere saying why: a licensed site spent
+     * a day chasing transient 403s that were this skip declining to name
+     * itself.
+     */
+    public function refusesBoot(string $productSlug, bool $requiresLicense = false): bool
+    {
+        if (! $this->isLocked($productSlug, $requiresLicense)) {
+            return false;
+        }
+
+        Log::warning("Plugin [{$productSlug}] not booted: licence state is locked.", [
+            'requires_license' => $requiresLicense,
+        ]);
+
+        return true;
     }
 
     /**
@@ -35,13 +66,21 @@ class LicenseGate
      * network fallbacks: a product with no cached entry is NOT locked here,
      * because free plugins (the overwhelming majority) have no licence at
      * all and must boot normally.
+     *
+     * $requiresLicense flips that default for plugins installed through the
+     * licensed download path (PluginRecord::$requires_license). Releasing a
+     * seat both frees it on the marketplace AND forgets the local entry, so
+     * without this a paid plugin kept running while its key moved to the next
+     * domain — release, re-activate, repeat, and one seat quietly powered any
+     * number of sites. A missing entry for such a plugin is now a lock, not a
+     * licence-free plugin.
      */
-    public function stateOf(string $productSlug): LicenseState
+    public function stateOf(string $productSlug, bool $requiresLicense = false): LicenseState
     {
         $entry = $this->store->get($productSlug);
 
         if ($entry === null) {
-            return LicenseState::Unlicensed;
+            return $requiresLicense ? LicenseState::Locked : LicenseState::Unlicensed;
         }
 
         return match ($entry->status) {

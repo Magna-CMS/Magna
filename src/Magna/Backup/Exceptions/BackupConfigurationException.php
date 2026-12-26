@@ -30,6 +30,11 @@ class BackupConfigurationException extends RuntimeException
 
     public static function encryptionMisconfigured(): self
     {
-        return new self('Refusing to run: a bucket-based destination (S3/S3-compatible) is configured without an encryption password. Set one in Backup Manager settings before running.');
+        return new self('Refusing to run: the archive leaves the server (S3/S3-compatible destination) or includes the environment file (files backup), and no encryption password is set. Set one in Backup Manager settings before running.');
+    }
+
+    public static function publicDisk(): self
+    {
+        return new self('Refusing to run: the public disk is served over HTTP and cannot hold a backup archive. Pick the private server folder, the local disk or a bucket in Backup Manager settings.');
     }
 }

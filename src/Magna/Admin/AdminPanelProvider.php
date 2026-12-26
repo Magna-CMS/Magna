@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Magna\Admin;
 
 use Filament\Enums\ThemeMode;
+use Filament\FontProviders\LocalFontProvider;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Navigation\MenuItem;
 use Filament\Navigation\NavigationItem;
@@ -13,28 +14,18 @@ use Filament\PanelProvider;
 use Filament\Support\Colors\Color;
 use Filament\View\PanelsRenderHook;
 use Illuminate\Contracts\View\View;
-use Illuminate\Database\Eloquent\Collection;
-use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\HtmlString;
 use Magna\Admin\Pages\AccountCentrePage;
-use Magna\Admin\Pages\ApiSettingsPage;
 use Magna\Admin\Pages\BackupSettingsPage;
-use Magna\Admin\Pages\ContentSettingsPage;
 use Magna\Admin\Pages\ContentTypeBuilder;
 use Magna\Admin\Pages\Dashboard;
-use Magna\Admin\Pages\GeneralSettingsPage;
-use Magna\Admin\Pages\LocalizationSettingsPage;
 use Magna\Admin\Pages\MailSettingsPage;
-use Magna\Admin\Pages\MediaSettingsPage;
 use Magna\Admin\Pages\PerformanceSettingsPage;
 use Magna\Admin\Pages\PluginsPage;
 use Magna\Admin\Pages\ProfilePage;
-use Magna\Admin\Pages\SecuritySettingsPage;
 use Magna\Admin\Pages\SettingsPage;
-use Magna\Admin\Pages\StorageSettingsPage;
 use Magna\Admin\Pages\SystemInfoPage;
 use Magna\Admin\Pages\ThemesPage;
-use Magna\Admin\Pages\UrlSettingsPage;
 use Magna\Admin\Resources\ApiKeyResource;
 use Magna\Admin\Resources\AuditLogResource;
 use Magna\Admin\Resources\BackupResource;
@@ -42,18 +33,15 @@ use Magna\Admin\Resources\EntryResource;
 use Magna\Admin\Resources\MediaResource;
 use Magna\Admin\Resources\RoleResource;
 use Magna\Admin\Resources\UserResource;
+use Magna\Admin\Support\InitialsAvatarProvider;
 use Magna\Admin\Widgets\EntryCounts;
 use Magna\Admin\Widgets\RecentActivity;
 use Magna\Admin\Widgets\UpcomingScheduleWidget;
 use Magna\Auth\Filament\Login;
+use Magna\Auth\Http\Middleware\AdminCspMiddleware;
 use Magna\Auth\Http\Middleware\EnsureTwoFactorEnrolled;
-use Magna\Contracts\RegistersAdminResources;
-use Magna\Contracts\RegistersDashboardWidgets;
-use Magna\Contracts\RegistersSettingsPages;
-use Magna\Plugins\Manifest;
+use Magna\Contracts\LoginCheck;
 use Magna\Plugins\Plugin;
-use Magna\Plugins\PluginRecord;
-use Throwable;
 
 class AdminPanelProvider extends PanelProvider
 {
@@ -75,8 +63,8 @@ class AdminPanelProvider extends PanelProvider
             // context (e.g. the account-centre OAuth callback, plain web
             // routes), instead of throwing NoDefaultPanelSetException.
             ->default()
-            // Root domain: the admin panel lives at "/" — no "/admin" prefix.
-            ->path('')
+            // "/" unless an operator has handed the root to their own site — PanelPath decides, and answers root for anything it cannot read, so this can never strand the panel.
+            ->path(PanelPath::current())
             // ── Design Guide §9.1: navy-tinted color palette ─────────────────
             ->colors([
                 'primary' => Color::hex('#7c3aed'),
@@ -98,15 +86,31 @@ class AdminPanelProvider extends PanelProvider
                     950 => '#0b0f19',
                 ],
             ])
+            // Filament's stock provider points the no-photo avatar at
+            // ui-avatars.com, which the panel CSP blocks — it rendered as a
+            // broken image. InitialsAvatarProvider draws the same initials
+            // inline, with no third-party request.
+            ->defaultAvatarProvider(InitialsAvatarProvider::class)
             ->defaultThemeMode(ThemeMode::Dark)
             ->darkMode(true)
-            ->font('Inter')
+            // Local provider: Filament's stock Bunny CDN stylesheet is blocked
+            // by the panel CSP (style-src 'self'); the published local Inter
+            // assets under public/fonts serve the same family without a
+            // third-party request.
+            ->font(
+                'Inter',
+                url: asset('fonts/filament/filament/inter/index.css'),
+                provider: LocalFontProvider::class,
+            )
             ->viteTheme('resources/css/filament/magna/theme.css')
             // ── Auth ──────────────────────────────────────────────────────────
             //   authMiddleware is REQUIRED — without it every panel page is
             //   publicly accessible. Authenticate redirects guests to ->login().
             ->authGuard('web')
-            ->middleware(['web'])
+            // AdminCsp actually ON the panel — the middleware existed and
+            // was aliased for months while attached to nothing, so the
+            // admin ran with no Content-Security-Policy at all.
+            ->middleware(['web', AdminCspMiddleware::class])
             // S1-06: EnsureTwoFactorEnrolled forces any authenticated user
             // whose role requires 2FA, but who hasn't confirmed enrollment
             // yet, to the mandatory setup page before reaching any other
@@ -131,12 +135,12 @@ class AdminPanelProvider extends PanelProvider
             ->sidebarCollapsibleOnDesktop()
             // Filament defaults the sidebar to a wide 20rem; trim it so the
             // content area (dashboard, tables) gets that space back.
-            ->sidebarWidth('16rem')
+            ->sidebarWidth('14rem')
             ->maxContentWidth('full')
             // brandName intentionally omitted: the brand logo view already
             // renders the "Magna" wordmark, so setting brandName too would
             // duplicate it on the login header.
-            ->brandLogo(fn (): View => view('filament.magna.brand'))
+            ->brandLogo(fn (): View => view('magna::filament.brand'))
             ->brandLogoHeight('1.75rem')
             ->favicon(asset('favicon.svg'))
             // Filament's own topbar logo slot (.fi-topbar-start) is
@@ -148,7 +152,15 @@ class AdminPanelProvider extends PanelProvider
             // bar; hidden again at lg+ so desktop still shows just the one.
             ->renderHook(
                 PanelsRenderHook::TOPBAR_START,
-                fn (): View => view('filament.magna.topbar-mobile-brand'),
+                fn (): View => view('magna::filament.topbar-mobile-brand'),
+            )
+            // Render any registered login-check widgets (captcha, …) beneath the
+            // sign-in form. Each check names a Blade view; a check whose provider
+            // is disabled renders nothing, so this is inert until a plugin such
+            // as Magna Defence turns captcha on.
+            ->renderHook(
+                PanelsRenderHook::AUTH_LOGIN_FORM_AFTER,
+                fn (): HtmlString => $this->renderLoginCheckWidgets(),
             )
             // ── User menu ────────────────────────────────────────────────────
             //   Make the account row (the user's name + avatar at the top of the
@@ -179,25 +191,22 @@ class AdminPanelProvider extends PanelProvider
                 AuditLogResource::class,
                 ApiKeyResource::class,
                 BackupResource::class,
-            ], $this->resolvePluginResources()))
+            ], $this->pluginSurface()->resources()))
             // ── Custom pages ─────────────────────────────────────────────────
             ->pages(array_merge([
                 Dashboard::class,
                 ContentTypeBuilder::class,
                 // Unified settings page (one scrollable page with a section
-                // sub-nav). The individual *SettingsPage classes below stay
-                // registered for their routes but are hidden from the sidebar.
+                // sub-nav). It absorbed the eight per-domain settings pages
+                // that used to be registered here hidden-from-navigation —
+                // each of which kept a second, drifting copy of the same
+                // save() hydration. Mail and Performance remain as real
+                // pages: Mail because MailSettingsPage::persist() is the
+                // single writer the unified page delegates to, Performance
+                // for its Octane-specific tooling.
                 SettingsPage::class,
-                GeneralSettingsPage::class,
-                UrlSettingsPage::class,
-                LocalizationSettingsPage::class,
-                ContentSettingsPage::class,
                 MailSettingsPage::class,
-                StorageSettingsPage::class,
-                MediaSettingsPage::class,
                 PerformanceSettingsPage::class,
-                ApiSettingsPage::class,
-                SecuritySettingsPage::class,
                 SystemInfoPage::class,
                 // Not folded into the unified SettingsPage — keeps its own
                 // sidebar entry (last in System, below System Info). See
@@ -207,358 +216,77 @@ class AdminPanelProvider extends PanelProvider
                 ThemesPage::class,
                 AccountCentrePage::class,
                 ProfilePage::class,
-            ], $this->resolvePluginPages()))
+            ], $this->pluginSurface()->pages()))
             // ── Widgets ──────────────────────────────────────────────────────
             ->widgets(array_merge([
                 EntryCounts::class,
                 RecentActivity::class,
                 UpcomingScheduleWidget::class,
-            ], $this->resolvePluginWidgets()))
-            // ── Fix: Alpine $persist uses global localStorage keys ('isOpen',
-            //    'isOpenDesktop') shared across all Filament panels on the same
-            //    origin. If lovelink's sidebar is collapsed, those keys are 'false'
-            //    and magna-cms opens with an icon-only sidebar.
-            //
-            //    Solution: on the first page-load of each browser session for this
-            //    panel, listen for alpine:initialized and directly call
-            //    $store.sidebar.open(). This fires AFTER Alpine has read $persist
-            //    values but BEFORE the user has interacted, so the reactive x-show
-            //    on every sidebar label immediately updates to visible.
+            ], $this->pluginSurface()->widgets()))
+            // Cross-panel sidebar-state repair — see the view's own comment.
             ->renderHook(
                 PanelsRenderHook::HEAD_END,
-                fn (): HtmlString => new HtmlString(<<<'HTML'
-                    <script>
-                    (function () {
-                        var SESSION_KEY = 'magna_sb_session_v1';
-                        if (sessionStorage.getItem(SESSION_KEY)) {
-                            return; // respect user's collapsed preference within session
-                        }
-                        sessionStorage.setItem(SESSION_KEY, '1');
-                        // Pre-set localStorage so Alpine $persist reads 'true' on init
-                        try {
-                            localStorage.setItem('isOpen', 'true');
-                            localStorage.setItem('isOpenDesktop', 'true');
-                        } catch (e) {}
-                        // Belt-and-suspenders: also set via the store after Alpine boots
-                        document.addEventListener('alpine:initialized', function () {
-                            try {
-                                var store = window.Alpine && window.Alpine.store('sidebar');
-                                if (store && typeof store.open === 'function') {
-                                    store.open();
-                                }
-                            } catch (e) {}
-                        });
-                    })();
-                    </script>
-                HTML),
+                fn (): View => view('magna::filament.sidebar-restore'),
             )
-            // Settings sub-nav: intercept clicks on the section links so they
-            // smooth-scroll (Filament's SPA navigation otherwise swallows the
-            // anchor), and drive a scroll-spy that moves the active highlight in
-            // the sidebar as the user scrolls through sections. Lives in a
-            // persistent render hook and re-runs on every Livewire navigation.
+            // Settings sub-nav smooth-scroll + scroll-spy — see the view.
             ->renderHook(
                 PanelsRenderHook::BODY_END,
-                fn (): HtmlString => new HtmlString(<<<'HTML'
-                    <script>
-                    (function () {
-                        // Filament overrides custom section ids, so we map sidebar
-                        // links to sections by their heading text instead.
-                        var SLUGS = {
-                            general: 'General', localization: 'Localization', content: 'Content',
-                            media: 'Media', email: 'Email', storage: 'Storage',
-                            urls: 'URLs & Frontend', security: 'Security', performance: 'Performance'
-                        };
-                        var HEADINGS = {};
-                        Object.keys(SLUGS).forEach(function (s) { HEADINGS[SLUGS[s].toLowerCase()] = s; });
-                        var observer = null;
-
-                        function norm(t) { return (t || '').replace(/\s+/g, ' ').trim(); }
-
-                        function sectionForSlug(slug) {
-                            var heading = SLUGS[slug];
-                            if (! heading) return null;
-                            var secs = document.querySelectorAll('.fi-section');
-                            for (var i = 0; i < secs.length; i++) {
-                                var h = secs[i].querySelector('.fi-section-header-heading');
-                                if (h && norm(h.textContent) === heading) return secs[i];
-                            }
-                            return null;
-                        }
-
-                        function scrollParent(el) {
-                            var p = el.parentElement;
-                            while (p && p !== document.body) {
-                                var oy = getComputedStyle(p).overflowY;
-                                if ((oy === 'auto' || oy === 'scroll') && p.scrollHeight > p.clientHeight) return p;
-                                p = p.parentElement;
-                            }
-                            return null;
-                        }
-
-                        // scrollIntoView({behavior:'smooth'}) proved unreliable
-                        // here, so compute the target position and scroll the
-                        // real scroller (window or an overflow container) directly.
-                        function scrollToSection(el) {
-                            var offset = 90; // clear the sticky topbar
-                            var sp = scrollParent(el);
-                            if (sp) {
-                                sp.scrollTo({ top: el.offsetTop - offset, behavior: 'smooth' });
-                            } else {
-                                window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - offset, behavior: 'smooth' });
-                            }
-                        }
-
-                        // Livewire's wire:navigate is a document capture-phase
-                        // handler that fires before ours and doesn't stop the
-                        // event, so it would navigate even when we scroll. The
-                        // only reliable defense is to keep the attribute off the
-                        // section links entirely — and re-strip it the instant
-                        // Livewire re-adds it while morphing the sidebar (which is
-                        // exactly what happens after an "All Settings" click).
-                        function stripNavigate() {
-                            document.querySelectorAll('a[href*="#settings-"]').forEach(function (l) {
-                                l.removeAttribute('wire:navigate');
-                                l.removeAttribute('wire:navigate.hover');
-                            });
-                        }
-                        stripNavigate();
-                        // Observe the whole body so the guard survives Livewire
-                        // replacing the sidebar element on navigation.
-                        new MutationObserver(stripNavigate).observe(document.body, {
-                            childList: true, subtree: true, attributes: true,
-                            attributeFilter: ['wire:navigate', 'wire:navigate.hover']
-                        });
-
-                        // Delegated capture-phase click interceptor for the
-                        // in-page smooth scroll (and to cancel the native hash
-                        // jump). With wire:navigate stripped above, no SPA
-                        // navigation fires, so there is no page reload.
-                        document.addEventListener('click', function (e) {
-                            var link = e.target.closest ? e.target.closest('a[href*="#settings-"]') : null;
-                            if (! link) return;
-                            var m = (link.getAttribute('href') || '').match(/#settings-([\w-]+)/);
-                            if (! m) return;
-                            var el = sectionForSlug(m[1]);
-                            if (! el) return; // section not on this page — allow normal navigation
-                            e.preventDefault();
-                            e.stopImmediatePropagation();
-                            scrollToSection(el);
-                            history.replaceState(null, '', '#settings-' + m[1]);
-                        }, true);
-
-                        function setupSpy() {
-                            if (observer) { observer.disconnect(); observer = null; }
-
-                            var sections = Array.prototype.slice.call(document.querySelectorAll('.fi-section')).filter(function (s) {
-                                var h = s.querySelector('.fi-section-header-heading');
-                                return h && HEADINGS[norm(h.textContent).toLowerCase()];
-                            });
-                            if (! sections.length) return;
-
-                            var linkBySlug = {};
-                            Array.prototype.slice.call(document.querySelectorAll('a[href*="#settings-"]')).forEach(function (link) {
-                                var m = (link.getAttribute('href') || '').match(/#settings-([\w-]+)/);
-                                if (m) linkBySlug[m[1]] = link;
-                            });
-
-                            observer = new IntersectionObserver(function (entries) {
-                                entries.forEach(function (entry) {
-                                    if (! entry.isIntersecting) return;
-                                    var h = entry.target.querySelector('.fi-section-header-heading');
-                                    var slug = h ? HEADINGS[norm(h.textContent).toLowerCase()] : null;
-                                    if (! slug) return;
-                                    Object.keys(linkBySlug).forEach(function (k) { linkBySlug[k].classList.remove('magna-nav-active'); });
-                                    if (linkBySlug[slug]) linkBySlug[slug].classList.add('magna-nav-active');
-                                });
-                            }, { rootMargin: '-15% 0px -75% 0px', threshold: 0 });
-                            sections.forEach(function (s) { observer.observe(s); });
-
-                            if (window.location.hash.indexOf('#settings-') === 0) {
-                                var el = sectionForSlug(window.location.hash.replace('#settings-', ''));
-                                if (el) requestAnimationFrame(function () { scrollToSection(el); });
-                            }
-                        }
-
-                        document.addEventListener('DOMContentLoaded', setupSpy);
-                        document.addEventListener('livewire:navigated', setupSpy);
-                    })();
-                    </script>
-                HTML),
+                fn (): View => view('magna::filament.settings-subnav'),
             )
             // Copyright footer shown at the bottom of every admin page.
             ->renderHook(
                 PanelsRenderHook::FOOTER,
-                fn (): HtmlString => new HtmlString(
-                    '<div class="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs text-gray-400 dark:text-gray-500">'
-                    .'<span class="inline-flex items-center gap-1.5">'
-                    .'<span>&copy; '.date('Y').' Magna CMS</span>'
-                    .'<a href="https://github.com/Magna-CMS" target="_blank" rel="noopener noreferrer" aria-label="Magna CMS on GitHub" class="inline-flex items-center text-gray-400 transition hover:text-gray-700 dark:text-gray-500 dark:hover:text-gray-200">'
-                    .'<svg viewBox="0 0 24 24" fill="currentColor" class="h-4 w-4" aria-hidden="true"><path d="M12 .5C5.7.5.5 5.7.5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.3.8-.6 0-.3 0-1 0-2-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.7 1.3 3.4 1 .1-.8.4-1.3.7-1.6-2.6-.3-5.3-1.3-5.3-5.8 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.3 1.2a11.4 11.4 0 0 1 6 0C17 4.6 18 4.9 18 4.9c.6 1.6.2 2.8.1 3.1.8.8 1.2 1.8 1.2 3.1 0 4.5-2.7 5.5-5.3 5.8.4.4.8 1.1.8 2.3 0 1.6 0 2.9 0 3.3 0 .3.2.7.8.6 4.6-1.5 7.9-5.8 7.9-10.9C23.5 5.7 18.3.5 12 .5Z"/></svg>'
-                    .'</a>'
-                    .'</span>'
-                    .'<span>Developed by <a href="https://jrstudios.dev" target="_blank" rel="noopener noreferrer" class="font-medium text-primary-600 hover:underline dark:text-primary-400">JR Studios</a></span>'
-                    .'</div>',
-                ),
+                fn (): View => view('magna::filament.footer'),
             );
     }
 
-    /**
-     * Collect Filament resource classes from active plugins that implement
-     * RegistersAdminResources.
-     *
-     * This is called during the resolving(PanelRegistry) callback, which fires
-     * during FilamentServiceProvider::boot() — before PluginsServiceProvider::boot()
-     * has run bootEnabledPlugins(). We therefore bypass PluginManager::getEnabled()
-     * and query the plugins table directly; DB is available at this point.
-     *
-     * @return list<class-string>
-     */
-    private function resolvePluginResources(): array
+    /** Plugin-contributed resources, pages and widgets — see PluginPanelSurface. */
+    private function pluginSurface(): PluginPanelSurface
     {
-        $resources = [];
-
-        try {
-            if (! Schema::hasTable('plugins')) {
-                return [];
-            }
-
-            /** @var Collection<int, PluginRecord> $records */
-            $records = PluginRecord::query()
-                ->where('enabled', true)
-                ->get(['manifest', 'base_path']);
-
-            foreach ($records as $record) {
-                /** @var array<string, mixed> $manifest */
-                $manifest = $record->manifest;
-                $entryClass = $manifest['entry'] ?? null;
-
-                if (! is_string($entryClass) || ! class_exists($entryClass)) {
-                    continue;
-                }
-
-                if (! is_a($entryClass, RegistersAdminResources::class, true)) {
-                    continue;
-                }
-
-                /** @var Plugin&RegistersAdminResources $plugin */
-                $plugin = $this->app->make($entryClass, [
-                    'app' => $this->app,
-                    'basePath' => $record->base_path,
-                    'manifest' => Manifest::fromArray($manifest),
-                ]);
-
-                foreach ($plugin->adminResources() as $resourceClass) {
-                    $resources[] = $resourceClass;
-                }
-            }
-        } catch (Throwable) {
-            // A broken plugin must never prevent the admin panel from loading.
-        }
-
-        return $resources;
+        return new PluginPanelSurface($this->app);
     }
 
     /**
-     * Collects Filament page classes from plugins that implement RegistersSettingsPages.
-     * These are registered in the panel so their routes exist and getUrl() works.
-     *
-     * @return list<class-string>
+     * Concatenated markup of every registered login check's widget for the
+     * admin-login surface. Each check names a Blade view; the view self-gates
+     * (a disabled provider renders nothing), so this is empty until a plugin
+     * turns captcha on. Never throws — a broken check view must not take the
+     * login page down.
      */
-    private function resolvePluginPages(): array
+    private function renderLoginCheckWidgets(): HtmlString
     {
-        $pages = [];
+        $checks = $this->app->bound('magna.auth.login_checks')
+            ? $this->app->make('magna.auth.login_checks')
+            : [];
 
-        try {
-            if (! Schema::hasTable('plugins')) {
-                return [];
-            }
-
-            /** @var Collection<int, PluginRecord> $records */
-            $records = PluginRecord::query()
-                ->where('enabled', true)
-                ->get(['manifest', 'base_path']);
-
-            foreach ($records as $record) {
-                /** @var array<string, mixed> $manifest */
-                $manifest = $record->manifest;
-                $entryClass = $manifest['entry'] ?? null;
-
-                if (! is_string($entryClass) || ! class_exists($entryClass)) {
-                    continue;
-                }
-
-                if (! is_a($entryClass, RegistersSettingsPages::class, true)) {
-                    continue;
-                }
-
-                /** @var Plugin&RegistersSettingsPages $plugin */
-                $plugin = $this->app->make($entryClass, [
-                    'app' => $this->app,
-                    'basePath' => $record->base_path,
-                    'manifest' => Manifest::fromArray($manifest),
-                ]);
-
-                foreach ($plugin->settingsPages() as $pageClass) {
-                    $pages[] = $pageClass;
-                }
-            }
-        } catch (Throwable) {
-            // A broken plugin must never prevent the admin panel from loading.
+        if (! is_array($checks)) {
+            return new HtmlString('');
         }
 
-        return $pages;
-    }
+        $html = '';
 
-    /**
-     * Collects Filament widget classes from plugins that implement
-     * RegistersDashboardWidgets, so plugin cards appear on the dashboard.
-     *
-     * @return list<class-string>
-     */
-    private function resolvePluginWidgets(): array
-    {
-        $widgets = [];
+        foreach ($checks as $check) {
+            $instance = is_string($check) ? $this->app->make($check) : $check;
 
-        try {
-            if (! Schema::hasTable('plugins')) {
-                return [];
+            if (! $instance instanceof LoginCheck || $instance->surface() !== Login::SURFACE) {
+                continue;
             }
 
-            /** @var Collection<int, PluginRecord> $records */
-            $records = PluginRecord::query()
-                ->where('enabled', true)
-                ->get(['manifest', 'base_path']);
-
-            foreach ($records as $record) {
-                /** @var array<string, mixed> $manifest */
-                $manifest = $record->manifest;
-                $entryClass = $manifest['entry'] ?? null;
-
-                if (! is_string($entryClass) || ! class_exists($entryClass)) {
-                    continue;
-                }
-
-                if (! is_a($entryClass, RegistersDashboardWidgets::class, true)) {
-                    continue;
-                }
-
-                /** @var Plugin&RegistersDashboardWidgets $plugin */
-                $plugin = $this->app->make($entryClass, [
-                    'app' => $this->app,
-                    'basePath' => $record->base_path,
-                    'manifest' => Manifest::fromArray($manifest),
-                ]);
-
-                foreach ($plugin->dashboardWidgets() as $widgetClass) {
-                    $widgets[] = $widgetClass;
-                }
+            // The name comes from a plugin, so it is checked against the view
+            // finder rather than trusted as a view-string.
+            $view = $instance->view();
+            if ($view === null || ! view()->exists($view)) {
+                continue;
             }
-        } catch (Throwable) {
-            // A broken plugin must never prevent the admin panel from loading.
+
+            try {
+                $html .= view()->make($view)->render();
+            } catch (\Throwable) {
+                // A plugin's broken widget view must not break sign-in.
+            }
         }
 
-        return $widgets;
+        return new HtmlString($html);
     }
 
     /**
@@ -588,7 +316,7 @@ class AdminPanelProvider extends PanelProvider
                 ->group('Settings')
                 ->icon($icon)
                 ->sort($i + 1)
-                ->url('/settings#settings-'.$id)
+                ->url(fn (): string => SettingsPage::getUrl().'#settings-'.$id) // never a literal '/settings' — at /admin that path is the Pages 404
                 ->isActiveWhen(fn (): bool => false);
         }
 

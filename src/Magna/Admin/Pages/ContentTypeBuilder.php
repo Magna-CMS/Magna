@@ -13,6 +13,7 @@ use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Collection;
 use Livewire\Attributes\Url;
 use Magna\Content\ContentType;
 use Magna\Content\ContentTypeApplier;
@@ -59,6 +60,18 @@ class ContentTypeBuilder extends Page
 
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
+    /**
+     * The registered content types the list at the top of the page renders.
+     * Fetched here rather than queried inside the Blade view — views render,
+     * pages fetch (enforced by the no-queries-in-views architecture rule).
+     *
+     * @return Collection<int, ContentTypeRecord>
+     */
+    public function contentTypeRecords(): Collection
+    {
+        return ContentTypeRecord::query()->orderBy('display_name')->get();
+    }
+
     public function mount(): void
     {
         if ($this->editHandle !== null) {
@@ -66,7 +79,7 @@ class ContentTypeBuilder extends Page
                 ->where('handle', $this->editHandle)
                 ->first();
 
-            if ($record instanceof ContentTypeRecord && is_array($record->schema)) {
+            if ($record instanceof ContentTypeRecord) {
                 $this->typeData = $record->schema;
             }
         }

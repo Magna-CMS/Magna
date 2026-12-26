@@ -3,10 +3,11 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Magna\Auth\ApiKeyService;
 use Magna\Content\ContentType;
 use Magna\Content\Entry;
 use Magna\Content\EntryStatus;
@@ -25,6 +26,7 @@ use Magna\Delivery\ETagService;
 use Magna\Delivery\Listeners\DeliveryCacheInvalidator;
 use Magna\Delivery\ResponseCacheService;
 use Magna\Delivery\SurrogateKeyCollector;
+use Magna\Delivery\TagAwareCache;
 use Magna\Media\Events\MediaDeleted;
 use Magna\Media\Media;
 use Magna\Users\User;
@@ -142,7 +144,10 @@ it('EntryPublished flushes ETag cache for the type and queues edge purge', funct
     Event::dispatch(new EntryPublished($entry, null));
 
     // ETag for the type should be flushed (store should return null now)
-    $cached = Cache::tags(['magna.delivery', 'magna.delivery.type.cache_article'])->get('magna.delivery.etag.somekey');
+    // Read back through TagAwareCache, the same abstraction ETagService writes
+    // with. Cache::tags() here only worked on a taggable store, so it threw on
+    // the shipped default (`database`) and never exercised the fallback path.
+    $cached = (new TagAwareCache)->get('magna.delivery.etag.somekey', ['magna.delivery', 'magna.delivery.type.cache_article']);
     expect($cached)->toBeNull();
 
     // Edge purge job must have been queued
@@ -176,13 +181,13 @@ it('EntryDeleted and EntryUnpublished both flush the type cache', function (): v
     $etag->store('magna.delivery.etag.k1', '"del"', 'cache_article');
 
     Event::dispatch(new EntryDeleted($entry, null));
-    $after = Cache::tags(['magna.delivery', 'magna.delivery.type.cache_article'])->get('magna.delivery.etag.k1');
+    $after = (new TagAwareCache)->get('magna.delivery.etag.k1', ['magna.delivery', 'magna.delivery.type.cache_article']);
     expect($after)->toBeNull();
 
     // Re-prime for EntryUnpublished
     $etag->store('magna.delivery.etag.k2', '"unpub"', 'cache_article');
     Event::dispatch(new EntryUnpublished($entry, null));
-    $after2 = Cache::tags(['magna.delivery', 'magna.delivery.type.cache_article'])->get('magna.delivery.etag.k2');
+    $after2 = (new TagAwareCache)->get('magna.delivery.etag.k2', ['magna.delivery', 'magna.delivery.type.cache_article']);
     expect($after2)->toBeNull();
 });
 
@@ -206,7 +211,7 @@ it('MediaDeleted flushes the entire delivery cache and queues an edge purge', fu
     Event::dispatch(new MediaDeleted($media));
 
     // Entire delivery cache flushed (all tags under magna.delivery)
-    $val = Cache::tags(['magna.delivery', 'magna.delivery.type.cache_article'])->get('magna.delivery.etag.mediakey');
+    $val = (new TagAwareCache)->get('magna.delivery.etag.mediakey', ['magna.delivery', 'magna.delivery.type.cache_article']);
     expect($val)->toBeNull();
     Queue::assertPushed(PurgeEdgeCacheJob::class);
 });
@@ -253,6 +258,60 @@ it('delivery list response carries a Surrogate-Key header', function (): void {
     expect($response->headers->get('Surrogate-Key'))->toContain('type:inv_article');
 });
 
+it('token-authenticated delivery responses are private and never carry s-maxage', function (): void {
+    setupCacheType('inv_article');
+    cacheTestEntry('inv_article');
+    $token = cacheDeliveryToken();
+
+    $response = $this->getJson('/api/v1/content/inv_article', ['Authorization' => 'Bearer '.$token]);
+
+    expect($response->headers->get('Cache-Control'))->toContain('private')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('s-maxage')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('public');
+});
+
+it('api-key callers get their own cache slot, never the anonymous one', function (): void {
+    setupCacheType('inv_article');
+    cacheTestEntry('inv_article');
+    $creator = User::factory()->create();
+    $keys = [];
+    foreach (['one', 'two'] as $name) {
+        $keys[] = app(ApiKeyService::class)->generate(['name' => $name, 'scope' => 'delivery'], $creator);
+    }
+
+    $signatures = [];
+    foreach ($keys as $made) {
+        $request = Request::create('/api/v1/content/inv_article');
+        $request->attributes->set('magna_api_key', $made['record']);
+        $signatures[] = ETagService::scopeSignature($request);
+    }
+
+    expect($signatures[0])->not->toBe('anonymous')
+        ->and($signatures[0])->not->toBe($signatures[1]);
+
+    $response = $this->getJson('/api/v1/content/inv_article', [
+        'X-Magna-Key' => $keys[0]['key'],
+        'X-Magna-Secret' => $keys[0]['secret'],
+    ]);
+
+    expect($response->headers->get('Cache-Control'))->toContain('private')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('s-maxage');
+});
+
+it('an application-cache hit emits the full Surrogate-Key set', function (): void {
+    setupCacheType('inv_article');
+    $entry = cacheTestEntry('inv_article');
+    $token = cacheDeliveryToken();
+    $headers = ['Authorization' => 'Bearer '.$token];
+
+    $miss = $this->getJson('/api/v1/content/inv_article', $headers);
+    $hit = $this->getJson('/api/v1/content/inv_article', $headers);
+
+    expect($hit->headers->get('X-Cache'))->toBe('HIT')
+        ->and($hit->headers->get('Surrogate-Key'))->toBe($miss->headers->get('Surrogate-Key'))
+        ->and($hit->headers->get('Surrogate-Key'))->toContain('entry:');
+});
+
 it('publish purges ONLY the affected type tag and not unrelated types', function (): void {
     Queue::fake();
     setupCacheType('type_a');
@@ -266,10 +325,10 @@ it('publish purges ONLY the affected type tag and not unrelated types', function
     Event::dispatch(new EntryPublished($entryA, null));
 
     // type_a ETag flushed
-    $a = Cache::tags(['magna.delivery', 'magna.delivery.type.type_a'])->get('magna.delivery.etag.type_a_key');
+    $a = (new TagAwareCache)->get('magna.delivery.etag.type_a_key', ['magna.delivery', 'magna.delivery.type.type_a']);
     expect($a)->toBeNull();
 
     // type_b ETag NOT flushed (different type)
-    $b = Cache::tags(['magna.delivery', 'magna.delivery.type.type_b'])->get('magna.delivery.etag.type_b_key');
+    $b = (new TagAwareCache)->get('magna.delivery.etag.type_b_key', ['magna.delivery', 'magna.delivery.type.type_b']);
     expect($b)->toBe('"b"');
 });
