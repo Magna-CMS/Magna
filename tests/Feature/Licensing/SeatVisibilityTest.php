@@ -9,6 +9,7 @@ use Magna\AccountCentre\AccountCentreSettings;
 use Magna\Admin\Pages\AccountCentrePage;
 use Magna\Auth\Role;
 use Magna\Licensing\SeatSummary;
+use Magna\Marketplace\Marketplace;
 use Magna\Users\User;
 
 beforeEach(function (): void {
@@ -165,7 +166,8 @@ it('points a full licence at the product it is sold on', function (): void {
     // link is the answer to the commoner one.
     $decorated = SeatSummary::decorate([seatWallet()]);
 
-    expect($decorated[0]['store_url'])->toBe('https://managemagna.jrstudios.dev/magna/blog');
+    expect($decorated[0]['store_url'])->toBe(Marketplace::STORE_BASE.'/magna/blog')
+        ->and(Marketplace::STORE_BASE)->toBe('https://magna.jrstudios.dev/store');
 });
 
 it('offers no product link for a slug it cannot place', function (): void {

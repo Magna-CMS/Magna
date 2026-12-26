@@ -26,6 +26,7 @@ use Livewire\Livewire;
 use Magna\Admin\Resources\Entry\CreateEntry;
 use Magna\Admin\Resources\Entry\EditEntry;
 use Magna\Admin\Resources\Entry\ListEntries;
+use Magna\Admin\Resources\Entry\ParentEntryField;
 use Magna\Content\ContentType;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
@@ -138,6 +139,13 @@ class EntryResource extends Resource
         $components = [];
         foreach ($type->fields as $field) {
             $components[] = $field->type->toFilamentComponent($field);
+        }
+
+        // Structural, not a schema field: hierarchical types get a parent
+        // picker so nesting never needs a shell.
+        $parent = ParentEntryField::for($type);
+        if ($parent !== null) {
+            $components[] = $parent;
         }
 
         // Merge Filament components contributed by enabled plugins implementing

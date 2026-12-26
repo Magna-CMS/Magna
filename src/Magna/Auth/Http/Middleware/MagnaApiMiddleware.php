@@ -18,10 +18,14 @@ use Symfony\Component\HttpFoundation\Response;
  *
  * Usage as an alias: `magna.api` (registered in AuthServiceProvider).
  * Scope enforcement: `magna.api:management` rejects delivery tokens.
+ * Also accepts an X-Magna-Key / X-Magna-Secret API-key pair (see
+ * ApiKeyMiddleware) when no bearer token is sent; scope rules are identical.
  */
 class MagnaApiMiddleware
 {
     use RespondsToApiClients;
+
+    public function __construct(private readonly ApiKeyMiddleware $apiKeys) {}
 
     /**
      * @param  Closure(Request): Response  $next
@@ -29,6 +33,12 @@ class MagnaApiMiddleware
      */
     public function handle(Request $request, Closure $next, string $requiredScope = ''): Response
     {
+        // No bearer token but an X-Magna-Key credential: authenticate it as a
+        // panel-minted API key (key + secret pair), with the same scope rules.
+        if (! $request->bearerToken() && $request->hasHeader('X-Magna-Key')) {
+            return $this->apiKeys->handle($request, $next, $requiredScope);
+        }
+
         /** @var MagnaToken|null $token */
         $token = $request->bearerToken()
             ? Sanctum::$personalAccessTokenModel::findToken($request->bearerToken())

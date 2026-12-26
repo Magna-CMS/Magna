@@ -18,7 +18,7 @@
         "enshrined/svg-sanitize": "^1.0",
         "filament/filament": "^5.6",
         "intervention/image": "3.0",
-        "laravel/framework": "^13.8",
+        "laravel/framework": "^13.44.1",
         "laravel/octane": "^2.17",
         "laravel/sanctum": "^4.3",
         "laravel/tinker": "^3.0",
@@ -119,6 +119,11 @@
         "allow-plugins": {
             "pestphp/pest-plugin": true,
             "php-http/discovery": true
+        },
+        "audit": {
+            "ignore": {
+                "GHSA-84qc-g7hh-cwgg": "openspout DoS via crafted XLSX/ODS upload; fixed only in 5.16.1+, Filament 5 pins ^4.23 and no patched 4.x exists (2026-12-24). Admin-only upload path, worst case memory exhaustion. Remove when a patched 4.x or a Filament release allowing openspout 5 ships."
+            }
         }
     },
     "minimum-stability": "dev",
