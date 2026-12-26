@@ -15,6 +15,7 @@ use Magna\Backup\BackupServiceProvider;
 use Magna\Blocks\BlocksServiceProvider;
 use Magna\Content\ContentServiceProvider;
 use Magna\Delivery\DeliveryServiceProvider;
+use Magna\Errors\ErrorPagesServiceProvider;
 use Magna\Frontend\FrontendServiceProvider;
 use Magna\Install\EnvWriter;
 use Magna\Install\InstallServiceProvider;
@@ -31,6 +32,7 @@ use Magna\Support\ConfigDefaults;
 use Magna\Support\DebugWindow;
 use Magna\Support\OctaneWarmList;
 use Magna\Support\StaleClassMap;
+use Magna\Support\ViewPaths;
 use Magna\Updater\UpdaterServiceProvider;
 use Magna\Webhooks\WebhookServiceProvider;
 
@@ -42,10 +44,12 @@ use Magna\Webhooks\WebhookServiceProvider;
  */
 class MagnaServiceProvider extends ServiceProvider
 {
-    public const VERSION = '1.7.4';
+    public const VERSION = '1.7.7';
 
     public function register(): void
     {
+        require_once __DIR__.'/Themes/helpers.php';
+
         /*
          * First, before anything reads config.
          *
@@ -63,6 +67,10 @@ class MagnaServiceProvider extends ServiceProvider
         // story. Before anything warms, which happens on the bootstrapped app.
         OctaneWarmList::ensureDefaults($this->app->make('config'));
 
+        // A release ships no resources/views, and `view:cache` (so `optimize`)
+        // dies on a view path that does not exist. See ViewPaths.
+        ViewPaths::dropMissing($this->app->make('config'));
+
         // Right after, and before anything can ask class_exists() of a name a
         // release deleted: Filament's discovery, plugin boot, cached panel
         // component lists all do.
@@ -75,6 +83,9 @@ class MagnaServiceProvider extends ServiceProvider
             );
         });
 
+        // First of the subsystems: its views must exist before any other
+        // provider can fail on an unreachable database. See the class.
+        $this->app->register(ErrorPagesServiceProvider::class);
         $this->app->register(SettingsServiceProvider::class);
         $this->app->register(PerformanceServiceProvider::class);
         $this->app->register(AuthServiceProvider::class);

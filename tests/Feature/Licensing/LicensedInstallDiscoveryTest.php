@@ -110,10 +110,9 @@ it('finds a licensed plugin it has just written, even with discovery already war
         expect($e->getMessage())->not->toContain('was not found');
     }
 
-    // Discovery still will not return it, and that is correct: plugins-dev/ is
-    // only discoverable when wired in as a Composer path repository, and never
-    // in production. The record is what enable() and bootEnabledPlugins() both
-    // actually read, so the record is what has to exist.
+    // Discovery returns it too, through its licensed record rather than
+    // Composer wiring (see LicensedPluginDiscoveryTest). The record is also
+    // what enable() and bootEnabledPlugins() read.
     expect(is_file($this->target.'/magna.json'))->toBeTrue()
         ->and(PluginRecord::query()->where('name', $this->package)->exists())->toBeTrue();
 
