@@ -67,10 +67,11 @@ function forwarderHeredoc(string $label): string
 /**
  * Where Apache sends a URL: walks the shipped rules in order, with
  * mod_rewrite's per-directory semantics, and answers `forbidden`, `redirect`
- * or the rewritten path. A directive it does not understand fails the test,
+ * or the rewritten path, which is the request itself for a rule that serves it
+ * from the install's root. A directive it does not understand fails the test,
  * so a new rule cannot slip past this walk unread.
  */
-function apacheAnswer(string $uri): string
+function apacheAnswer(string $uri, string $root = ''): string
 {
     $conditionsHold = true;
 
@@ -83,6 +84,12 @@ function apacheAnswer(string $uri): string
 
         if (preg_match('/^RewriteCond %\{REQUEST_URI\} !(\S+)$/', $line, $condition) === 1) {
             $conditionsHold = $conditionsHold && preg_match('~'.$condition[1].'~', $uri) !== 1;
+
+            continue;
+        }
+
+        if ($line === 'RewriteCond %{REQUEST_FILENAME} -f') {
+            $conditionsHold = $conditionsHold && $root !== '' && is_file($root.$uri);
 
             continue;
         }
@@ -102,6 +109,7 @@ function apacheAnswer(string $uri): string
         return match (true) {
             str_contains($flags, 'F') => 'forbidden',
             str_contains($flags, 'R=') => 'redirect',
+            $target === '-' => ltrim($uri, '/'),
             default => (string) preg_replace('~'.$pattern.'~', $target, ltrim($uri, '/')),
         };
     }
@@ -110,7 +118,7 @@ function apacheAnswer(string $uri): string
 }
 
 /** The same walk for IIS: URL Rewrite matches case-insensitively and the first stopProcessing rule wins. */
-function iisAnswer(string $uri): string
+function iisAnswer(string $uri, string $root = ''): string
 {
     $config = simplexml_load_string(forwarderHeredoc('XML'));
 
@@ -119,8 +127,19 @@ function iisAnswer(string $uri): string
             continue;
         }
 
+        foreach ($rule->conditions->add ?? [] as $condition) {
+            if ((string) $condition['input'] !== '{REQUEST_FILENAME}' || (string) $condition['matchType'] !== 'IsFile') {
+                throw new RuntimeException('Unread condition: '.$condition->asXML());
+            }
+
+            if ($root === '' || ! is_file($root.$uri)) {
+                continue 2;
+            }
+        }
+
         return match ((string) $rule->action['type']) {
             'CustomResponse' => 'forbidden',
+            'None' => ltrim($uri, '/'),
             'Rewrite' => str_replace('{R:1}', $groups[1], (string) $rule->action['url']),
             default => throw new RuntimeException('Unread action: '.$rule->action['type']),
         };
@@ -194,6 +213,56 @@ it('still denies the application\'s own directories', function (string $answer, 
     expect($answer($uri))->toBe('forbidden');
 })->with(['apache' => 'apacheAnswer', 'iis' => 'iisAnswer'])
     ->with(['/app/Models/User.php', '/config/app.php', '/src/Magna/MagnaServiceProvider.php', '/vendor/autoload.php', '/.env', '/.git/config']);
+
+/**
+ * Hosting panels write the Let's Encrypt challenge to the document root, which
+ * on this layout is the archive root and not public/. Forwarded, the file was
+ * never found and renewal failed on two live sites, five days before their
+ * certificates expired (2026-12-15).
+ */
+it('serves a challenge file from the archive root', function (string $answer): void {
+    withForwardedInstall(function (string $root) use ($answer): void {
+        $uri = '/.well-known/acme-challenge/LoqXcYV8q5ONbJQxbmR7SCTNo3tiAXDfowyjxAjEuX0';
+        mkdir(dirname($root.$uri), 0777, true);
+        file_put_contents($root.$uri, 'proof');
+
+        expect($answer($uri, $root))->toBe(ltrim($uri, '/'));
+    });
+})->with(['apache' => 'apacheAnswer', 'iis' => 'iisAnswer']);
+
+/**
+ * The exemption is one folder and one shape of name. Every file here exists,
+ * so only the rule's own pattern keeps it from being served.
+ */
+it('serves nothing else from the archive root', function (string $answer, string $uri): void {
+    withForwardedInstall(function (string $root) use ($answer, $uri): void {
+        $file = $root.$uri;
+        is_dir(dirname($file)) || mkdir(dirname($file), 0777, true);
+        file_put_contents($file, 'private');
+
+        expect($answer($uri, $root))->toBe('public'.$uri);
+    });
+})->with(['apache' => 'apacheAnswer', 'iis' => 'iisAnswer'])->with([
+    '/.well-known/security.txt',
+    '/.well-known/acme-challenge.bak',
+    '/.well-known/acme-challenge/.env',
+    '/.well-known/acme-challenge/.htaccess',
+    '/.well-known/acme-challenge/web.config',
+    '/.well-known/acme-challenge/shell.php',
+    '/.well-known/acme-challenge/nested/token',
+    '/nested/.well-known/acme-challenge/token',
+    '/package.json',
+]);
+
+/** A site that links public/.well-known/acme-challenge to the root by hand still answers through the link. */
+it('forwards a challenge that is not in the archive root', function (string $answer): void {
+    withForwardedInstall(function (string $root) use ($answer): void {
+        mkdir($root.'/.well-known/acme-challenge/folder', 0777, true);
+
+        expect($answer('/.well-known/acme-challenge/token', $root))->toBe('public/.well-known/acme-challenge/token')
+            ->and($answer('/.well-known/acme-challenge/folder', $root))->toBe('public/.well-known/acme-challenge/folder');
+    });
+})->with(['apache' => 'apacheAnswer', 'iis' => 'iisAnswer']);
 
 /**
  * Both halves of the forwarder must be in the archive it verifies, or the
