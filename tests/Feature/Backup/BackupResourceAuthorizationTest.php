@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Filament\Facades\Filament;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
@@ -149,5 +150,5 @@ it('re-checks restore authorisation on the server, not only in the visible() clo
     $noPermission = User::factory()->create(['two_factor_confirmed_at' => now()]);
     $this->actingAs($noPermission);
 
-    expect(fn () => RestoreAuthorizer::authorize())->toThrow(Exception::class);
+    expect(fn () => RestoreAuthorizer::authorize())->toThrow(AuthorizationException::class);
 });
