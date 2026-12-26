@@ -7,6 +7,7 @@ namespace Magna\Plugins\Commands;
 use Illuminate\Console\Command;
 use Illuminate\Support\Str;
 use JsonException;
+use Magna\MagnaServiceProvider;
 
 class PluginMakeCommand extends Command
 {
@@ -80,6 +81,17 @@ class PluginMakeCommand extends Command
         $this->line("  <fg=green>create</> {$path}");
     }
 
+    /**
+     * Default `compat.magna` floor: the running core's ^major.minor, so the
+     * scaffolded manifest and its test agree with the core that generated them.
+     */
+    private function coreConstraint(): string
+    {
+        [$major, $minor] = array_pad(explode('.', MagnaServiceProvider::VERSION), 2, '0');
+
+        return "^{$major}.{$minor}";
+    }
+
     private function stubManifest(string $name, string $namespace, string $className): string
     {
         $manifest = [
@@ -89,7 +101,7 @@ class PluginMakeCommand extends Command
             'version' => '1.0.0',
             'author' => '',
             'license' => 'MIT',
-            'compat' => ['magna' => '^1.0', 'php' => '^8.3'],
+            'compat' => ['magna' => $this->coreConstraint(), 'php' => '^8.3'],
             'entry' => $namespace.'\\'.$className,
             'provides' => ['apiRoutes' => false, 'adminNavigation' => false],
             'permissions' => [],
@@ -230,6 +242,7 @@ class PluginMakeCommand extends Command
     private function stubManifestTest(string $namespace): string
     {
         $testNamespace = $namespace.'\\Tests';
+        $coreVersion = MagnaServiceProvider::VERSION;
 
         return <<<PHP
         <?php
@@ -253,7 +266,7 @@ class PluginMakeCommand extends Command
 
                 \$this->assertNotSame('', \$manifest->name);
                 \$this->assertNotSame('', \$manifest->entryClass);
-                \$this->assertTrue(\$manifest->isCompatibleWith('1.0.0'));
+                \$this->assertTrue(\$manifest->isCompatibleWith('{$coreVersion}'));
             }
         }
         PHP;

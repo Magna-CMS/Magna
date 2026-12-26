@@ -193,6 +193,8 @@ Install, enable, disable, update, and uninstall plugins from the admin panel. Ea
 
 Generate API keys scoped to **Delivery** (read-only public content) or **Management** (full write access). Keys expire on a configurable schedule, are hashed at rest and shown only once — exactly like GitHub personal access tokens.
 
+> **Key pairs are server-to-server.** The `X-Magna-Key` / `X-Magna-Secret` header pair is meant for backends, build steps and other trusted server-side callers. `config/cors.php` deliberately does not allow those headers, so a browser client — even one on an allowed CORS origin — cannot send them (and must never hold a secret). Browser clients authenticate with bearer tokens (`Authorization: Bearer …`) instead.
+
 ### Role-Based Access Control
 
 <img src="screenshots/07-roles.png" alt="Roles">

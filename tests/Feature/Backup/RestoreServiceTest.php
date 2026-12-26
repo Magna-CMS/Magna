@@ -178,3 +178,23 @@ it('cleanup() removes the temporary extraction directory', function (): void {
 
     expect(is_dir($extractDir))->toBeFalse();
 });
+
+it('passes the configured port to psql when restoring a PostgreSQL dump', function (): void {
+    config([
+        'database.connections.pgtest' => [
+            'driver' => 'pgsql',
+            'host' => 'db.example.test',
+            'port' => 6543,
+            'database' => 'app',
+            'username' => 'bob',
+            'password' => 'secret',
+        ],
+    ]);
+
+    $service = new RestoreService;
+    $method = new ReflectionMethod($service, 'pgsqlRestoreProcess');
+    $process = $method->invoke($service, 'pgtest', '/tmp/dump.sql');
+
+    expect($process->getCommandLine())->toContain('-p')->toContain('6543')
+        ->and($process->getCommandLine())->toContain('db.example.test');
+});
