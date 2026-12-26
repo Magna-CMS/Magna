@@ -9,6 +9,7 @@ use Filament\Actions\DeleteAction;
 use Filament\Actions\RestoreAction;
 use Filament\Resources\Pages\EditRecord;
 use Magna\Admin\Resources\MediaResource;
+use Magna\Media\Media;
 
 class EditMedia extends EditRecord
 {
@@ -18,7 +19,8 @@ class EditMedia extends EditRecord
     protected function getHeaderActions(): array
     {
         return [
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->after(fn (Media $record) => MediaResource::dispatchDeleted($record)),
             RestoreAction::make(),
         ];
     }

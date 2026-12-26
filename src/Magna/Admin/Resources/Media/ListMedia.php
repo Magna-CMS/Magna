@@ -183,6 +183,7 @@ class ListMedia extends ListRecords
         Gate::authorize('media.delete');
 
         $media->delete();
+        MediaResource::dispatchDeleted($media);
 
         Notification::make()->title('Media moved to recycle bin.')->success()->send();
     }
