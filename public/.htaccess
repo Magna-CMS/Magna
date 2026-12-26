@@ -1,3 +1,9 @@
+<IfModule mod_mime.c>
+    # Older Apache MIME tables predate WebP; an untyped image breaks
+    # consumers that refuse responses without an image/* Content-Type.
+    AddType image/webp .webp
+</IfModule>
+
 <IfModule mod_rewrite.c>
     <IfModule mod_negotiation.c>
         Options -MultiViews -Indexes
