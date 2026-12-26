@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use Magna\Content\Entry;
 use Magna\Content\EntryAuditRecorder;
@@ -131,8 +132,21 @@ class EntryController extends ManagementController
 
         $entry = $this->findOrFail(Entry::type($type), $id, 'Entry');
 
+        $validator = Validator::make($request->all(), ['publish_at' => ['nullable', 'date']]);
+        $validator->after(function ($validator) use ($request, $entry): void {
+            // A draft copy publishes immediately by merging into its original,
+            // so there is nothing to schedule on it.
+            if ($entry->draft_of !== null && $request->filled('publish_at')) {
+                $validator->errors()->add('publish_at', 'A draft copy cannot be scheduled; it publishes immediately. Schedule the original entry instead.');
+            }
+        });
+
+        if ($validator->fails()) {
+            return response()->json(['errors' => $validator->errors()->toArray()], 422);
+        }
+
         $atRaw = $request->input('publish_at');
-        $at = is_string($atRaw) ? Carbon::parse($atRaw) : null;
+        $at = is_string($atRaw) && $atRaw !== '' ? Carbon::parse($atRaw) : null;
 
         $entry = $this->manager->publish($entry, $at, $this->actorId());
 

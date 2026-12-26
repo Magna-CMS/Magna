@@ -56,6 +56,7 @@ class PluginsServiceProvider extends ServiceProvider
                 new PluginContractWirer($this->app),
                 new PluginSettingsPurger(new SettingsCache),
                 new PluginCacheInvalidator($this->app),
+                new PluginBootOrder(new DependencyResolver),
             );
         });
 

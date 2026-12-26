@@ -52,10 +52,15 @@ final class PluginListing
         // listing rather than claiming trust it never asserted.
         public readonly bool $official = false,
         public readonly bool $verified = false,
-        // A free theme the account can claim and install right now. Null
-        // when the marketplace predates the field (and so has no claim
-        // endpoint) — "unknown", never read as yes.
+        // A free theme or free hosted-zip plugin the account can claim and
+        // install right now. Null when the marketplace predates the field
+        // (and so has no claim endpoint) — "unknown", never read as yes.
         public readonly ?bool $claimable = null,
+        // composer | hosted_zip — how the bytes reach a site. A hosted-zip
+        // product lives on the hub, not on Packagist, so Composer must never
+        // be asked to install it. Defaults to composer for marketplaces that
+        // predate the field, which is also the only thing they could serve.
+        public readonly string $distribution = 'composer',
         // The lead screenshot — a theme card's preview image. Null when the
         // listing has none or the marketplace predates the field.
         public readonly ?string $cover = null,
@@ -144,6 +149,7 @@ final class PluginListing
             official: ($data['official'] ?? null) === true,
             verified: ($data['verified'] ?? null) === true,
             claimable: is_bool($data['claimable'] ?? null) ? $data['claimable'] : null,
+            distribution: ($data['distribution'] ?? null) === 'hosted_zip' ? 'hosted_zip' : 'composer',
             cover: is_string($data['cover'] ?? null) && preg_match('#^https?://#i', $data['cover']) === 1 ? $data['cover'] : null,
         );
     }

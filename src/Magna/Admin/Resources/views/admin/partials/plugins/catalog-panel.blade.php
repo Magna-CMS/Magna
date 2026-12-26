@@ -37,7 +37,7 @@
                         @endif
                         <div class="min-w-0 flex-1">
                             <div class="flex items-center gap-2 leading-tight">
-                                <button type="button" wire:click="showDetails('{{ $p['name'] }}')" class="font-semibold text-gray-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 text-left">{{ $p['display_name'] }}</button>
+                                <button type="button" wire:click="showDetails('{{ $p['name'] }}')" wire:loading.attr="disabled" class="font-semibold text-gray-900 dark:text-white hover:text-primary-600 dark:hover:text-primary-400 text-left">{{ $p['display_name'] }}</button>
                                 @if ($isOfficial)
                                     <span class="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-primary-100 dark:bg-primary-900/40 text-primary-700 dark:text-primary-400 border border-primary-200 dark:border-primary-700/50 shrink-0">
                                         <svg class="w-3 h-3" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M8.603 3.799A4.49 4.49 0 0112 2.25c1.357 0 2.573.6 3.397 1.549a4.49 4.49 0 013.498 1.307 4.491 4.491 0 011.307 3.497A4.49 4.49 0 0121.75 12a4.49 4.49 0 01-1.549 3.397 4.491 4.491 0 01-1.307 3.497 4.491 4.491 0 01-3.497 1.307A4.49 4.49 0 0112 21.75a4.49 4.49 0 01-3.397-1.549 4.49 4.49 0 01-3.498-1.306 4.491 4.491 0 01-1.307-3.498A4.49 4.49 0 012.25 12c0-1.357.6-2.573 1.549-3.397a4.49 4.49 0 011.307-3.497 4.49 4.49 0 013.497-1.307zm7.007 6.387a.75.75 0 10-1.22-.872l-3.236 4.53L9.53 12.22a.75.75 0 00-1.06 1.06l2.25 2.25a.75.75 0 001.14-.094l3.75-5.25z" clip-rule="evenodd"/></svg>
@@ -98,8 +98,11 @@
                                 type="button"
                                 wire:click="showDetails('{{ $p['name'] }}')"
                                 wire:loading.attr="disabled"
-                                class="font-semibold text-primary-600 dark:text-primary-400 hover:underline"
-                            >See more</button>
+                                class="inline-flex items-center gap-1.5 font-semibold text-primary-600 dark:text-primary-400 hover:underline"
+                            >
+                                <svg wire:loading wire:target="showDetails('{{ $p['name'] }}')" class="h-3.5 w-3.5 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-90" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"/></svg>
+                                See more
+                            </button>
                             <button
                                 wire:click="requestReview('{{ $p['name'] }}')"
                                 class="inline-flex items-center gap-1 font-medium text-gray-500 hover:text-amber-600 dark:text-gray-400 dark:hover:text-amber-400 transition-colors"

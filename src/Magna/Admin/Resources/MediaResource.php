@@ -27,6 +27,7 @@ use Magna\Admin\Resources\Media\CreateMedia;
 use Magna\Admin\Resources\Media\EditMedia;
 use Magna\Admin\Resources\Media\ListMedia;
 use Magna\Admin\Resources\Media\TrashMedia;
+use Magna\Media\Events\MediaDeleted;
 use Magna\Media\Media;
 use Magna\Media\MediaFolder;
 use Magna\Media\MediaUrlResolver;
@@ -69,6 +70,17 @@ class MediaResource extends \Filament\Resources\Resource
     public static function canEdit(Model $record): bool
     {
         return auth()->user()?->can('media.upload') ?? false;
+    }
+
+    /**
+     * Announce an admin-panel delete, as the Management API does for its own,
+     * with the signed-in user as the actor.
+     */
+    public static function dispatchDeleted(Media $media): void
+    {
+        $id = auth()->id();
+
+        event(new MediaDeleted($media, is_string($id) || is_int($id) ? (string) $id : null));
     }
 
     public static function canDelete(Model $record): bool
@@ -214,7 +226,8 @@ class MediaResource extends \Filament\Resources\Resource
                     }),
 
                 EditAction::make(),
-                DeleteAction::make(),
+                DeleteAction::make()
+                    ->after(fn (Media $record) => self::dispatchDeleted($record)),
                 RestoreAction::make(),
             ])
             ->defaultSort('created_at', 'desc');

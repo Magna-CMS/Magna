@@ -141,7 +141,7 @@ class EntryManager
      *
      * - If $at is a future time, the entry is scheduled (status = scheduled).
      * - If the entry's draft_of is set, the published original is updated from
-     *   this draft and the draft is deleted.
+     *   this draft and the draft is deleted (a future $at throws).
      * - Otherwise the entry is published immediately.
      *
      * @throws SchemaException
@@ -149,7 +149,7 @@ class EntryManager
     public function publish(Entry $entry, ?Carbon $at = null, ?string $actorId = null): Entry
     {
         if ($entry->draft_of !== null) {
-            return $this->publishDraftOf($entry, $actorId);
+            return $at?->isFuture() ? throw new SchemaException('A draft copy cannot be scheduled; it publishes immediately.') : $this->publishDraftOf($entry, $actorId);
         }
 
         if ($at !== null && $at->isFuture()) {

@@ -28,7 +28,7 @@ class ApiKeyMiddleware
 
     /**
      * @param  Closure(Request): Response  $next
-     * @param  string  $requiredScope  'delivery' (default) | 'management'
+     * @param  string  $requiredScope  'delivery' (default) | 'management' | '' (any valid key)
      */
     public function handle(Request $request, Closure $next, string $requiredScope = 'delivery'): Response
     {
@@ -47,6 +47,10 @@ class ApiKeyMiddleware
 
         if ($requiredScope === 'management' && $apiKey->isDelivery()) {
             return $this->forbidden('A management-scope key is required for this endpoint.');
+        }
+
+        if ($requiredScope === 'delivery' && $apiKey->isManagement()) {
+            return $this->forbidden('A delivery-scope key is required for this endpoint.');
         }
 
         $limited = $this->rateLimited('api_key:'.$apiKey->id, $apiKey->effectiveRateLimit());

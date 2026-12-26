@@ -3,12 +3,15 @@
 declare(strict_types=1);
 
 use Filament\Facades\Filament;
+use Filament\Notifications\Notification;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Queue;
 use Livewire\Livewire;
 use Magna\Admin\Pages\PluginsPage;
 use Magna\Auth\Role;
 use Magna\Marketplace\InstallPluginJob;
+use Magna\Marketplace\PathInstallDetector;
 use Magna\Plugins\PluginRecord;
 use Magna\Updater\UpdateCheck;
 use Magna\Users\User;
@@ -150,4 +153,46 @@ it('re-enables from disk when the marketplace is not offering anything', functio
         ->call('update', 'acme/local');
 
     Queue::assertNotPushed(InstallPluginJob::class);
+});
+
+// A plugin installed from a local folder sits behind a canonical path
+// repository, so the pinned require an update runs can never resolve — the
+// panel showed the resolver's raw output. It says what is going on instead,
+// and starts nothing.
+it('tells the admin a path-installed plugin cannot be updated here, and queues nothing', function (): void {
+    installedPlugin('acme/shop', '1.0.0');
+
+    UpdateCheck::query()->create([
+        'type' => 'plugin',
+        'slug' => 'acme/shop',
+        'current_version' => '1.0.0',
+        'latest_version' => '1.1.0',
+        'update_available' => true,
+        'checked_at' => now(),
+    ]);
+
+    $site = sys_get_temp_dir().'/magna-path-page-'.bin2hex(random_bytes(5));
+    mkdir($site.'/plugins-dev/acme/shop', 0777, true);
+    file_put_contents($site.'/plugins-dev/acme/shop/composer.json', (string) json_encode(['name' => 'acme/shop']));
+    file_put_contents($site.'/composer.json', (string) json_encode(['repositories' => [['type' => 'path', 'url' => 'plugins-dev/acme/shop']]]));
+    app()->instance(PathInstallDetector::class, new PathInstallDetector($site, fn (string $package): ?string => null));
+
+    Queue::fake();
+
+    try {
+        Livewire::actingAs(pluginsPageAdmin())
+            ->test(PluginsPage::class)
+            ->call('update', 'acme/shop')
+            ->assertNotified(
+                Notification::make()
+                    ->title(PathInstallDetector::noticeTitle())
+                    ->body(PathInstallDetector::noticeBody('Shop'))
+                    ->warning()
+                    ->persistent(),
+            );
+    } finally {
+        File::deleteDirectory($site);
+    }
+
+    Queue::assertNothingPushed();
 });

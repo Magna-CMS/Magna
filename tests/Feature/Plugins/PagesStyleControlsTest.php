@@ -17,8 +17,10 @@ declare(strict_types=1);
 use Magna\Auth\Role;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
+use Magna\Pages\PagesSettings;
 use Magna\Pages\Render\StyleDescriptors;
 use Magna\Plugins\PluginManager;
+use Magna\Settings\SettingsRepository;
 use Magna\Testing\PluginTestCase;
 use Magna\Users\User;
 
@@ -90,6 +92,13 @@ it('emits nothing for a key it does not know, and for a value a select never off
         // In the table, but not one of the options it offers.
         'textAlign' => 'justify-all-the-things',
     ]);
+
+    // The trusted navigation snippet (top bar + prefetch) carries its own
+    // script and fixed positioning; this test is about what USER content
+    // can emit, so the snippet is switched off.
+    $nav = PagesSettings::get();
+    $nav->navigation_feedback = false;
+    app(SettingsRepository::class)->persist($nav);
 
     $html = $this->get('/unknown-style')->assertOk()->getContent();
 

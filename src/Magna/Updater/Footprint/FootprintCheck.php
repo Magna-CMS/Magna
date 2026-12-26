@@ -40,13 +40,25 @@ final class FootprintCheck
     /** @return list<array{label: string, help: string}> */
     public function warnings(): array
     {
-        return [
-            ...$this->pendingRunWarnings(),
-            ...$this->footprintWarnings(),
-            ...$this->configWarnings(),
-            ...$this->pluginWarnings(),
-            ...$this->staleClassWarnings(),
-        ];
+        $warnings = [];
+
+        // A probe that cannot run must not take the page down with it: this
+        // renders on every System Info load, and partial warnings beat a 500.
+        foreach ([
+            $this->pendingRunWarnings(...),
+            $this->footprintWarnings(...),
+            $this->configWarnings(...),
+            $this->pluginWarnings(...),
+            $this->staleClassWarnings(...),
+        ] as $probe) {
+            try {
+                $warnings = [...$warnings, ...$probe()];
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
+
+        return $warnings;
     }
 
     /**

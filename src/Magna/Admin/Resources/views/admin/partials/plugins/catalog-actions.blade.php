@@ -48,6 +48,17 @@
             </label>
         @endif
     </div>
+@elseif (($p['license_required'] ?? false) && ! ($p['claimable'] ?? false))
+    {{-- Licensed but not sold from this page: the bytes are delivered by a
+         Magna Account licence, never by Composer. requestInstall() routes
+         this row to the Account Centre prompt instead of an install. --}}
+    <button
+        wire:click="requestInstall('{{ $p['name'] }}')"
+        class="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-primary-600 text-white hover:bg-primary-700 transition-colors"
+    >
+        <svg class="w-3.5 h-3.5" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 1a4.5 4.5 0 00-4.5 4.5V9H5a2 2 0 00-2 2v6a2 2 0 002 2h10a2 2 0 002-2v-6a2 2 0 00-2-2h-.5V5.5A4.5 4.5 0 0010 1zm3 8V5.5a3 3 0 10-6 0V9h6z" clip-rule="evenodd"/></svg>
+        Requires licence
+    </button>
 @else
     <button
         wire:click="requestInstall('{{ $p['name'] }}')"

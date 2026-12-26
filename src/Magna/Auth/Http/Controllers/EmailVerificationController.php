@@ -16,7 +16,9 @@ class EmailVerificationController extends Controller
 {
     public function notice(): View|RedirectResponse
     {
-        if (request()->user()?->hasVerifiedEmail()) {
+        $user = request()->user();
+
+        if ($user instanceof MustVerifyEmail && $user->hasVerifiedEmail()) {
             return redirect()->route('dashboard');
         }
 
@@ -39,11 +41,13 @@ class EmailVerificationController extends Controller
 
     public function resend(Request $request): RedirectResponse
     {
-        if ($request->user()?->hasVerifiedEmail()) {
+        $user = $request->user();
+
+        if (! $user instanceof MustVerifyEmail || $user->hasVerifiedEmail()) {
             return redirect()->route('dashboard');
         }
 
-        $request->user()?->sendEmailVerificationNotification();
+        $user->sendEmailVerificationNotification();
 
         return back()->with('status', 'verification-link-sent');
     }

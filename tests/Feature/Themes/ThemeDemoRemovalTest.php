@@ -57,6 +57,10 @@ beforeEach(function (): void {
     Http::fake();
     Filament::setCurrentPanel(Filament::getPanel('magna'));
 
+    // The Themes page is gated on Magna Pages being enabled; these tests are
+    // about demo removal, so satisfy the gate up front.
+    recordMagnaPagesEnabled();
+
     // A writable copy: removing a theme deletes its directory.
     $this->themesRoot = sys_get_temp_dir().'/magna-demo-removal-'.bin2hex(random_bytes(4));
     $files = new Filesystem;

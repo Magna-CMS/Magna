@@ -25,7 +25,10 @@ use Illuminate\Database\Eloquent\Model;
 use Livewire\Livewire;
 use Magna\Admin\Resources\Entry\CreateEntry;
 use Magna\Admin\Resources\Entry\EditEntry;
+use Magna\Admin\Resources\Entry\EntryFormExtensions;
+use Magna\Admin\Resources\Entry\EntryTableExtensions;
 use Magna\Admin\Resources\Entry\ListEntries;
+use Magna\Admin\Resources\Entry\ParentEntryField;
 use Magna\Content\ContentType;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
@@ -33,6 +36,7 @@ use Magna\Content\EntryStatus;
 use Magna\Content\Models\Revision;
 use Magna\Content\SchemaRegistry;
 use Magna\Contracts\ExtendsEntryForm;
+use Magna\Contracts\ExtendsEntryTable;
 use Magna\Settings\GeneralSettings;
 use Magna\Settings\LocalizationSettings;
 
@@ -140,29 +144,28 @@ class EntryResource extends Resource
             $components[] = $field->type->toFilamentComponent($field);
         }
 
-        // Merge Filament components contributed by enabled plugins implementing
-        // ExtendsEntryForm. The contract promises components but cannot type
-        // them; anything else would break the whole entry form, so it is
-        // dropped rather than trusted.
-        if (app()->bound('magna.entry_form_plugins')) {
-            /** @var list<ExtendsEntryForm> $entryFormPlugins */
-            $entryFormPlugins = app()->make('magna.entry_form_plugins');
-            foreach ($entryFormPlugins as $plugin) {
-                foreach ($plugin->entryFormExtensions($type->handle) as $component) {
-                    if ($component instanceof Component) {
-                        $components[] = $component;
-                    }
-                }
-            }
+        // Structural, not a schema field: hierarchical types get a parent
+        // picker so nesting never needs a shell.
+        $parent = ParentEntryField::for($type);
+        if ($parent !== null) {
+            $components[] = $parent;
         }
 
-        return $components;
+        /** @var list<ExtendsEntryForm> $entryFormPlugins */
+        $entryFormPlugins = self::wiredPlugins('magna.entry_form_plugins');
+        $extensions = new EntryFormExtensions($entryFormPlugins, $type->handle);
+
+        return [...$components, ...$extensions->components()];
     }
 
     // ── Table: status/locale/updated columns + type-scoped query ────────────
 
     public static function table(Table $table): Table
     {
+        /** @var list<ExtendsEntryTable> $entryTablePlugins */
+        $entryTablePlugins = self::wiredPlugins('magna.entry_table_plugins');
+        $extensions = new EntryTableExtensions($entryTablePlugins, static::getTypeHandleFromRequest());
+
         return $table
             ->columns([
                 TextColumn::make('id')
@@ -203,6 +206,8 @@ class EntryResource extends Resource
                     ->label('Updated')
                     ->since()
                     ->sortable(),
+
+                ...$extensions->columns(),
             ])
             ->filters([
                 SelectFilter::make('status')
@@ -223,6 +228,8 @@ class EntryResource extends Resource
                         ));
                     })
                     ->visible(fn (): bool => self::resolveCurrentType()->localizable ?? false),
+
+                ...$extensions->filters(),
             ])
             ->actions([
                 // Publish action
@@ -388,6 +395,19 @@ class EntryResource extends Resource
         $type = request()->query('type', '');
 
         return is_string($type) ? $type : '';
+    }
+
+    /**
+     * The plugins PluginContractWirer collected for a capability contract.
+     *
+     * @return array<mixed>
+     */
+    private static function wiredPlugins(string $binding): array
+    {
+        /** @var array<mixed> $plugins */
+        $plugins = app()->bound($binding) ? app()->make($binding) : [];
+
+        return $plugins;
     }
 
     private static function resolveCurrentType(): ?ContentType

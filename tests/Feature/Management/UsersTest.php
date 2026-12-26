@@ -102,6 +102,29 @@ it('updates a user name', function (): void {
     expect($target->fresh()->name)->toBe('New Name');
 });
 
+it('rejects an email that belongs to another user with 422', function (): void {
+    $token = usersAdminToken();
+    User::factory()->create(['email' => 'taken@example.com']);
+    $target = User::factory()->create(['email' => 'mine@example.com']);
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['email' => 'taken@example.com'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('email');
+
+    expect($target->fresh()->email)->toBe('mine@example.com');
+});
+
+it('lets a user keep their own email when updating other fields', function (): void {
+    $token = usersAdminToken();
+    $target = User::factory()->create(['email' => 'mine@example.com', 'name' => 'Old Name']);
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['email' => 'mine@example.com', 'name' => 'New Name'])
+        ->assertOk()
+        ->assertJsonPath('data.name', 'New Name');
+});
+
 it('returns 403 when viewer tries to update a user', function (): void {
     $token = usersViewerToken();
     $target = User::factory()->create();

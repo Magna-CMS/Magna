@@ -133,6 +133,32 @@ it('ships no path repositories and no build-machine urls for a plain release', f
         ->and($result['require']['magna-cms/plugin-sdk'])->toBe('^1.0');
 });
 
+it('keeps a bundled plugin path repository while publicising its constraint', function (): void {
+    // A public release now ships the Core Plugin Manager inside the archive —
+    // the only zip-upload path a stock install has. Its path repository must
+    // survive (the builder repoints it at the in-archive copy), but its
+    // branch constraint must still become a public pin, because verify
+    // rejects any dev constraint wherever it points.
+    $composer = workingCopyComposer();
+    $composer['require']['magna-cms/marketplace'] = 'dev-main';
+
+    $result = release_publicise_path_repositories(
+        $composer,
+        fakeResolver(),
+        static fn (string $url): ?string => str_contains($url, 'magna/marketplace') ? '^1.1' : '^1.0',
+        ['magna-cms/marketplace'],
+    );
+
+    $paths = array_column(
+        array_filter($result['repositories'], static fn (array $repo): bool => $repo['type'] === 'path'),
+        'url',
+    );
+
+    expect($paths)->toBe(['plugins-dev/magna/marketplace'])
+        ->and($result['require']['magna-cms/marketplace'])->toBe('^1.1')
+        ->and($result['require']['magna-cms/plugin-sdk'])->toBe('^1.0');
+});
+
 it('falls back to any published version when a path source declares no line', function (): void {
     $result = release_publicise_path_repositories(
         workingCopyComposer(),

@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use Magna\Auth\Concerns\HasScopedCredential;
 use Magna\Users\User;
 
 /**
@@ -33,6 +34,7 @@ use Magna\Users\User;
  */
 class ApiKey extends Model
 {
+    use HasScopedCredential;
     use HasUlids;
 
     protected $table = 'api_keys';
@@ -58,30 +60,6 @@ class ApiKey extends Model
             'last_used_at' => 'datetime',
             'allowed_origins' => 'array',
         ];
-    }
-
-    public function isExpired(): bool
-    {
-        return $this->expires_at !== null && $this->expires_at->isPast();
-    }
-
-    public function isDelivery(): bool
-    {
-        return $this->scope === 'delivery';
-    }
-
-    public function isManagement(): bool
-    {
-        return $this->scope === 'management';
-    }
-
-    public function effectiveRateLimit(): int
-    {
-        if ($this->rate_limit_per_minute !== null) {
-            return $this->rate_limit_per_minute;
-        }
-
-        return $this->isManagement() ? 120 : 1000;
     }
 
     /**

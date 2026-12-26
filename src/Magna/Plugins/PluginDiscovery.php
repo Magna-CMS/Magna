@@ -4,11 +4,12 @@ declare(strict_types=1);
 
 namespace Magna\Plugins;
 
+use Illuminate\Support\Facades\Schema;
 use JsonException;
 use Magna\Plugins\Exceptions\InvalidManifestException;
 
 /**
- * Locates Magna plugins from two sources:
+ * Locates Magna plugins from these sources (a third, licence-installed, below):
  *   1. vendor/composer/installed.json — packages with "type": "magna-plugin"
  *   2. plugins-dev/{vendor}/{package}/magna.json — local development path repositories
  */
@@ -39,10 +40,12 @@ final class PluginDiscovery
 
         $vendor = $this->discoverFromVendor();
         $dev = $this->discoverFromDev();
+        $licensed = $this->discoverLicensed();
 
-        // Merge; plugins-dev/ takes precedence over vendor (same name wins for dev).
+        // Merge; plugins-dev/ takes precedence over vendor (same name wins for
+        // dev), and both beat a licence-installed copy of the same name.
         $byName = [];
-        foreach ([...$vendor, ...$dev] as $info) {
+        foreach ([...$licensed, ...$vendor, ...$dev] as $info) {
             $byName[$info->manifest->name] = $info;
         }
 
@@ -170,6 +173,63 @@ final class PluginDiscovery
         }
 
         return $result;
+    }
+
+    /**
+     * Plugins placed by LicenseInstaller. They are real files under the
+     * configured plugins root but carry no Composer wiring, so neither
+     * discoverFromVendor() nor discoverFromDev() can see them — and the
+     * wiring check in the latter is the S1-19 trust boundary, which must not
+     * be loosened for arbitrary directories. The trust marker here is the
+     * `plugins` record LicenseInstaller writes with `requires_license`: the
+     * site's own licence flow vouched for this directory, so it is discovered
+     * when its base_path sits inside the plugins root and holds a valid
+     * manifest. Works in production (where licence installs are the point);
+     * an unreadable store or missing table simply yields nothing.
+     *
+     * @return list<PluginInfo>
+     */
+    private function discoverLicensed(): array
+    {
+        $root = $this->licensedRoot();
+
+        try {
+            if (! Schema::hasTable('plugins')) {
+                return [];
+            }
+
+            /** @var list<string> $paths */
+            $paths = PluginRecord::query()->where('requires_license', true)->pluck('base_path')->all();
+        } catch (\Throwable) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($paths as $path) {
+            $normalized = $this->normalizePath($path);
+            $manifestPath = $path.'/magna.json';
+
+            if (! str_starts_with($normalized, $root.'/') || ! is_file($manifestPath)) {
+                continue;
+            }
+
+            try {
+                $result[] = $this->loadFrom($manifestPath, $path);
+            } catch (InvalidManifestException) {
+                // Skip malformed manifests during discovery.
+            }
+        }
+
+        return $result;
+    }
+
+    private function licensedRoot(): string
+    {
+        $configured = config('magna.plugins.dev_path');
+
+        return $this->normalizePath(is_string($configured) && $configured !== ''
+            ? $configured
+            : $this->basePath.'/plugins-dev');
     }
 
     /**

@@ -25,6 +25,7 @@ use Magna\Auth\Http\Middleware\SecureSessionCookieMiddleware;
 use Magna\Auth\Http\Middleware\SecurityHeadersMiddleware;
 use Magna\Content\Exceptions\SchemaException;
 use Magna\Content\Http\Middleware\RefreshDatabaseContentTypes;
+use Magna\Errors\DatabaseUnavailableResponse;
 use Magna\Install\Http\Middleware\RedirectIfNotInstalled;
 use Magna\Install\Installer;
 use Symfony\Component\HttpFoundation\Exception\SuspiciousOperationException;
@@ -217,6 +218,18 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
+
+        // A database that cannot be reached is an outage, not a bug: answer
+        // 503 with Retry-After and a page that explains it, instead of a bare
+        // 500. Typed on Throwable because the failure arrives as whatever
+        // first touched the database (QueryException from a query, a raw
+        // PDOException from a connector); DatabaseConnectionFailure reads
+        // the driver code out of the chain. Debug mode keeps the trace.
+        $exceptions->render(fn (Throwable $e, Request $request) => DatabaseUnavailableResponse::forException(
+            $e,
+            $request,
+            (bool) config('app.debug'),
+        ));
 
         // A schema rule violation on an API route is a 400 with the rule's
         // own message — rendered here once (Laravel-first: the framework's

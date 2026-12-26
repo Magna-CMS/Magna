@@ -82,8 +82,16 @@ class UpdateCheckClient
         }
 
         $result = UpdateCheckResult::fromArray($raw);
-        $this->persist($result, $installedPlugins, $installedThemes, new UpdateChangeNotifier);
-        $this->syncNotices($result->notices, new UpdateChangeNotifier);
+
+        // Persistence is best-effort too: the class promises never to throw,
+        // and a failed write must not turn a successful check into a 500 on
+        // the admin page that triggered it. The caller still gets the result.
+        try {
+            $this->persist($result, $installedPlugins, $installedThemes, new UpdateChangeNotifier);
+            $this->syncNotices($result->notices, new UpdateChangeNotifier);
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return $result;
     }
