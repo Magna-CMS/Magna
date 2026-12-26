@@ -12,6 +12,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Carbon;
+use Magna\Media\Events\MediaDeleted;
 use Magna\Users\User;
 
 /**
@@ -49,6 +50,20 @@ class Media extends Model
     ];
 
     /** @return array<string, string> */
+    /**
+     * Every delete path (API, admin table/edit/gallery, scheduled purges)
+     * announces itself once here, so delivery-cache and webhook listeners
+     * never depend on the caller remembering to dispatch.
+     */
+    protected static function booted(): void
+    {
+        static::deleted(static function (Media $media): void {
+            $id = auth()->id();
+
+            event(new MediaDeleted($media, is_string($id) || is_int($id) ? (string) $id : null));
+        });
+    }
+
     protected function casts(): array
     {
         return [

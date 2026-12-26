@@ -248,6 +248,32 @@ it('magna:publish:scheduled promotes due entries to published', function (): voi
     Event::assertDispatched(EntryPublished::class);
 });
 
+it('scheduling a draft copy leaves the live entry untouched until it is due', function (): void {
+    $manager = app(EntryManager::class);
+    $published = $manager->publish($manager->create('article', ['title' => 'Live']));
+    $copy = $manager->createDraftOf($published);
+    $manager->update($copy, ['title' => 'Live Updated']);
+
+    $manager->publish($copy, now()->addHour());
+
+    $live = Entry::type('article')->findOrFail($published->id);
+    expect((string) $live->getAttribute('title'))->toBe('Live')
+        ->and($live->status)->toBe(EntryStatus::Published);
+
+    $scheduled = Entry::type('article')->findOrFail($copy->id);
+    expect($scheduled->status)->toBe(EntryStatus::Scheduled)
+        ->and($scheduled->draft_of)->toBe($published->id);
+
+    // Once due, the scheduler applies the copy to the live entry and drops it.
+    DB::table('magna_entries_article')
+        ->where('id', $copy->id)
+        ->update(['published_at' => now()->subMinute()->toDateTimeString()]);
+    Artisan::call('magna:publish:scheduled');
+
+    expect((string) Entry::type('article')->findOrFail($published->id)->getAttribute('title'))->toBe('Live Updated')
+        ->and(Entry::type('article')->find($copy->id))->toBeNull();
+});
+
 // ── Revisions ─────────────────────────────────────────────────────────────────
 
 it('restore() rolls back entry to a revision and snapshots the current state first', function (): void {

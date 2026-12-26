@@ -139,7 +139,8 @@ class EntryManager
     /**
      * Publish an entry.
      *
-     * - If $at is a future time, the entry is scheduled (status = scheduled).
+     * - If $at is a future time, the entry (or draft copy) is scheduled
+     *   (status = scheduled) and nothing is applied yet.
      * - If the entry's draft_of is set, the published original is updated from
      *   this draft and the draft is deleted.
      * - Otherwise the entry is published immediately.
@@ -148,16 +149,20 @@ class EntryManager
      */
     public function publish(Entry $entry, ?Carbon $at = null, ?string $actorId = null): Entry
     {
-        if ($entry->draft_of !== null) {
-            return $this->publishDraftOf($entry, $actorId);
-        }
-
+        // A future $at schedules the change for draft copies too: the copy is
+        // marked scheduled and magna:publish:scheduled applies it (via this
+        // method, without $at) once due. Applying it now would overwrite the
+        // live entry early.
         if ($at !== null && $at->isFuture()) {
             $entry->status = EntryStatus::Scheduled;
             $entry->published_at = $at;
             $entry->save();
 
             return $entry;
+        }
+
+        if ($entry->draft_of !== null) {
+            return $this->publishDraftOf($entry, $actorId);
         }
 
         // Stage 13 (S11-02): see update() above — same revision-insert +

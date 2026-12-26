@@ -9,8 +9,6 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Gate;
 use Magna\Audit\AuditLog;
-use Magna\Media\Events\MediaCreated;
-use Magna\Media\Events\MediaDeleted;
 use Magna\Media\Exceptions\MediaIngestException;
 use Magna\Media\Exceptions\MimeTypeNotAllowedException;
 use Magna\Media\Http\Resources\MediaResource;
@@ -58,8 +56,6 @@ class MediaController extends ManagementController
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
-        event(new MediaCreated($media, $this->actorId()));
-
         AuditLog::record(
             action: 'media.uploaded',
             actorId: $this->actorId(),
@@ -89,8 +85,6 @@ class MediaController extends ManagementController
         $before = ['id' => $record->id, 'filename' => $record->original_filename];
 
         $record->delete();
-
-        event(new MediaDeleted($record, $this->actorId()));
 
         AuditLog::record(
             action: 'media.deleted',

@@ -9,6 +9,8 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Intervention\Image\Drivers\Gd\Driver;
 use Intervention\Image\ImageManager;
+use Magna\Auth\Concerns\ResolvesActorId;
+use Magna\Media\Events\MediaCreated;
 use Magna\Media\Exceptions\MediaIngestException;
 use Magna\Media\Exceptions\MimeTypeNotAllowedException;
 use Magna\Media\Jobs\ProcessMediaConversionJob;
@@ -16,6 +18,8 @@ use Magna\Settings\MediaSettings;
 
 class MediaIngestor
 {
+    use ResolvesActorId;
+
     /**
      * THE allowlist: every content-sniffed MIME type the pipeline accepts,
      * mapped to the canonical extension it is stored under. Never trust file
@@ -174,6 +178,7 @@ class MediaIngestor
      *   5. Store on disk at a content-addressed path
      *   6. Persist a Media record
      *   7. Dispatch queued conversion jobs for raster images
+     *   8. Dispatch MediaCreated
      *
      * @throws MimeTypeNotAllowedException
      * @throws MediaIngestException
@@ -254,6 +259,10 @@ class MediaIngestor
         if ($reEncodes) {
             $this->dispatchConversions($media);
         }
+
+        // 8. Announce it. Emitted here, not by callers, so the API, the admin
+        // panel and the picker all reach delivery-cache and webhook listeners.
+        event(new MediaCreated($media, $this->actorId()));
 
         return $media;
     }

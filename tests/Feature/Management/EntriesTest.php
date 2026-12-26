@@ -233,6 +233,25 @@ it('publishes an entry', function (): void {
     expect(Entry::type('blog')->find($entry->id)?->status)->toBe(EntryStatus::Published);
 });
 
+it('returns 422 for a malformed publish_at', function (): void {
+    setupBlogType();
+    $user = editorUser();
+
+    $entry = Entry::type('blog')->create([
+        'title' => 'Draft',
+        'slug' => 'draft-bad-date',
+        'status' => EntryStatus::Draft,
+        'locale' => '',
+    ]);
+
+    $this->withToken(mgmtToken($user))
+        ->postJson('/api/v1/manage/entries/blog/'.$entry->id.'/publish', ['publish_at' => 'not-a-date'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('publish_at');
+
+    expect(Entry::type('blog')->find($entry->id)?->status)->toBe(EntryStatus::Draft);
+});
+
 it('unpublishes a published entry', function (): void {
     setupBlogType();
     $user = editorUser();

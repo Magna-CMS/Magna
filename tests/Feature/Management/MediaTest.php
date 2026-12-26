@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Storage;
 use Magna\Auth\Role;
+use Magna\Media\Events\MediaCreated;
+use Magna\Media\Events\MediaDeleted;
 use Magna\Media\Media;
 use Magna\Media\MediaFolder;
 use Magna\Users\User;
@@ -62,6 +65,17 @@ it('uploads a media file and returns 201', function (): void {
 
     expect($response->json('data.original_filename'))->toBe('photo.jpg')
         ->and(Media::count())->toBe(1);
+});
+
+it('dispatches MediaCreated exactly once on API upload', function (): void {
+    Storage::fake('public');
+    Event::fake([MediaCreated::class]);
+
+    $this->withToken(mediaAdminToken())
+        ->postJson('/api/v1/manage/media', ['file' => UploadedFile::fake()->image('once.jpg', 50, 50)])
+        ->assertCreated();
+
+    Event::assertDispatchedTimes(MediaCreated::class, 1);
 });
 
 it('returns 422 when no file is uploaded', function (): void {
@@ -134,6 +148,25 @@ it('deletes a media item', function (): void {
         ->assertNoContent();
 
     expect(Media::find($media->id))->toBeNull();
+});
+
+it('dispatches MediaDeleted exactly once on API delete', function (): void {
+    $token = mediaAdminToken();
+    $media = Media::create([
+        'disk' => 'public',
+        'path' => 'media/once.jpg',
+        'filename' => 'once.jpg',
+        'original_filename' => 'once.jpg',
+        'mime_type' => 'image/jpeg',
+        'size' => 1024,
+    ]);
+    Event::fake([MediaDeleted::class]);
+
+    $this->withToken($token)
+        ->deleteJson('/api/v1/manage/media/'.$media->id)
+        ->assertNoContent();
+
+    Event::assertDispatchedTimes(MediaDeleted::class, 1);
 });
 
 it('returns 403 when viewer tries to delete', function (): void {
