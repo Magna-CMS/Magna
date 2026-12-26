@@ -81,7 +81,7 @@ class ContentTypeSchemaWriter
         try {
             $this->syncer->syncAll($this->schema, allowDestructive: $allowDestructive);
         } catch (Throwable $e) {
-            if ($record instanceof ContentTypeRecord && $previousSchema !== null) {
+            if ($record instanceof ContentTypeRecord) {
                 $record->schema = $previousSchema;
                 $record->save();
             }
