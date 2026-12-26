@@ -95,10 +95,15 @@ class ApiKey extends Model
             return $origin;
         }
 
-        $port = isset($parts['port']) ? ':'.$parts['port'] : '';
+        // Browsers omit the default port in the Origin header, so an
+        // allowlist entry carrying :443 or :80 must match the bare form.
+        $default = ($parts['scheme'] === 'https' && ($parts['port'] ?? null) === 443)
+            || ($parts['scheme'] === 'http' && ($parts['port'] ?? null) === 80);
+        $port = isset($parts['port']) && ! $default ? ':'.$parts['port'] : '';
 
         return $parts['scheme'].'://'.$parts['host'].$port;
     }
+
     /**
      * Verify a plain-text secret matches this key's stored hash.
      * Uses hash_equals to prevent timing attacks.
