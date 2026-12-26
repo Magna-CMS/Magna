@@ -117,3 +117,41 @@ it('leaves failed and pending runs untouched', function (): void {
 
     expect(BackupRun::query()->find($failed->id))->not->toBeNull();
 });
+
+it('also removes the secondary (offsite) copy of a pruned run', function (): void {
+    Storage::fake('offsite');
+
+    $settings = BackupSettings::get();
+    $settings->retention_count = 1;
+    $settings->retention_days = 0;
+    $settings->save();
+
+    $old = makeBackupRun('30');
+    Storage::disk('offsite')->put('offsite/old.zip', 'copy');
+    $old->forceFill(['secondary_disk' => 'offsite', 'secondary_path' => 'offsite/old.zip'])->save();
+    $new = makeBackupRun('1');
+
+    Artisan::call('magna:backup:prune');
+
+    expect(BackupRun::query()->find($old->id))->toBeNull()
+        ->and(Storage::disk('public')->exists($old->path))->toBeFalse()
+        ->and(Storage::disk('offsite')->exists('offsite/old.zip'))->toBeFalse()
+        ->and(BackupRun::query()->find($new->id))->not->toBeNull();
+});
+
+it('still prunes the run when the secondary copy is already gone', function (): void {
+    Storage::fake('offsite');
+
+    $settings = BackupSettings::get();
+    $settings->retention_count = 1;
+    $settings->retention_days = 0;
+    $settings->save();
+
+    $old = makeBackupRun('30');
+    $old->forceFill(['secondary_disk' => 'offsite', 'secondary_path' => 'offsite/missing.zip'])->save();
+    makeBackupRun('1');
+
+    Artisan::call('magna:backup:prune');
+
+    expect(BackupRun::query()->find($old->id))->toBeNull();
+});
