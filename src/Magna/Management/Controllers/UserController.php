@@ -7,8 +7,8 @@ namespace Magna\Management\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
-use Magna\Audit\AuditLog;
 use Illuminate\Validation\Rule;
+use Magna\Audit\AuditLog;
 use Magna\Users\Http\Resources\UserResource;
 use Magna\Users\User;
 
