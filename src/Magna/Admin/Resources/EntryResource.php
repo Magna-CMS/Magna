@@ -25,6 +25,7 @@ use Illuminate\Database\Eloquent\Model;
 use Livewire\Livewire;
 use Magna\Admin\Resources\Entry\CreateEntry;
 use Magna\Admin\Resources\Entry\EditEntry;
+use Magna\Admin\Resources\Entry\EntryFormExtensions;
 use Magna\Admin\Resources\Entry\EntryTableExtensions;
 use Magna\Admin\Resources\Entry\ListEntries;
 use Magna\Admin\Resources\Entry\ParentEntryField;
@@ -150,21 +151,11 @@ class EntryResource extends Resource
             $components[] = $parent;
         }
 
-        // Merge Filament components contributed by enabled plugins implementing
-        // ExtendsEntryForm. The contract promises components but cannot type
-        // them; anything else would break the whole entry form, so it is
-        // dropped rather than trusted.
         /** @var list<ExtendsEntryForm> $entryFormPlugins */
         $entryFormPlugins = self::wiredPlugins('magna.entry_form_plugins');
-        foreach ($entryFormPlugins as $plugin) {
-            foreach ($plugin->entryFormExtensions($type->handle) as $component) {
-                if ($component instanceof Component) {
-                    $components[] = $component;
-                }
-            }
-        }
+        $extensions = new EntryFormExtensions($entryFormPlugins, $type->handle);
 
-        return $components;
+        return [...$components, ...$extensions->components()];
     }
 
     // ── Table: status/locale/updated columns + type-scoped query ────────────
