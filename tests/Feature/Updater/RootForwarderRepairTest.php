@@ -154,10 +154,17 @@ it('gives every forwarder a release ever shipped the rules of a fresh archive', 
     $repaired = (string) file_get_contents($paths->base($file));
     $rules = forwarderRules($file, $repaired);
 
-    // The rest of the file comes out byte for byte as it went in, and a second run finds nothing.
+    // The rest of the file comes out byte for byte as it went in, bar the DirectorySlash block an
+    // older .htaccess gains, and a second run finds nothing.
+    $restored = str_replace($rules, forwarderRules($file, $released), $repaired);
+
+    if (! str_contains($released, 'DirectorySlash')) {
+        $restored = str_replace("<IfModule mod_dir.c>\n    DirectorySlash Off\n</IfModule>\n\n", '', $restored);
+    }
+
     expect($rules)->toContain('acme-challenge')
         ->and($rules)->toBe(forwarderRules($file, shippedForwarder($label)))
-        ->and(str_replace($rules, forwarderRules($file, $released), $repaired))->toBe($released)
+        ->and($restored)->toBe($released)
         ->and(repairForwarder($paths))->toBe(['repaired' => [], 'failed' => []])
         ->and((string) file_get_contents($paths->base($file)))->toBe($repaired);
 })->with('released forwarders');
@@ -203,3 +210,33 @@ it('leaves rules the operator edited', function (string $file, string $fixture, 
     'a longer deny list' => ['.htaccess', 'htaccess-1.7.3', '|tests|vendor)', '|tests|vendor|private)'],
     'their own IIS rule' => ['web.config', 'web-config-1.7.3', "            <rules>\n", "            <rules>\n                <rule name=\"Mine\" stopProcessing=\"true\"><match url=\"^mine$\" /><action type=\"None\" /></rule>\n"],
 ]);
+
+/** An installed forwarder from before DirectorySlash Off, already past the storage fix. */
+const FORWARDER_WITHOUT_DIRECTORY_SLASH = "Options -Indexes\n\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteRule ^(.*)$ public/$1 [L]\n</IfModule>\n";
+
+it('turns off mod_dir slash redirects, so /themes stops looping once a theme is installed', function (): void {
+    $paths = forwarderSite();
+    file_put_contents($paths->base('.htaccess'), FORWARDER_WITHOUT_DIRECTORY_SLASH);
+
+    expect(repairForwarder($paths))->toBe(['repaired' => ['.htaccess'], 'failed' => []])
+        ->and((string) file_get_contents($paths->base('.htaccess')))->toBe(
+            "Options -Indexes\n\n<IfModule mod_dir.c>\n    DirectorySlash Off\n</IfModule>\n\n<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteRule ^(.*)$ public/$1 [L]\n</IfModule>\n",
+        );
+
+    // The block is what a fresh archive writes, and a second run adds nothing.
+    $builder = (string) file_get_contents(dirname(__DIR__, 3).'/bin/build-release.php');
+    expect($builder)->toContain("<IfModule mod_dir.c>\n    DirectorySlash Off\n</IfModule>")
+        ->and(repairForwarder($paths))->toBe(['repaired' => [], 'failed' => []]);
+});
+
+it('leaves an .htaccess that is not Magna\'s forwarder, or already decides DirectorySlash', function (): void {
+    $paths = forwarderSite();
+
+    file_put_contents($paths->base('.htaccess'), "<IfModule mod_rewrite.c>\n    RewriteRule ^ index.php [L]\n</IfModule>\n");
+    expect(repairForwarder($paths))->toBe(['repaired' => [], 'failed' => []]);
+
+    $own = "DirectorySlash On\n".FORWARDER_WITHOUT_DIRECTORY_SLASH;
+    file_put_contents($paths->base('.htaccess'), $own);
+    expect(repairForwarder($paths))->toBe(['repaired' => [], 'failed' => []])
+        ->and((string) file_get_contents($paths->base('.htaccess')))->toBe($own);
+});
