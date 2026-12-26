@@ -67,6 +67,28 @@ it('returns 403 when user lacks users.view', function (): void {
         ->assertForbidden();
 });
 
+// ── Update ────────────────────────────────────────────────────────────────────
+
+it('returns 422 when updating a user to another user\'s email', function (): void {
+    $token = usersAdminToken();
+    $taken = User::factory()->create(['email' => 'taken@example.test']);
+    $target = User::factory()->create();
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['email' => $taken->email])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('email');
+});
+
+it('allows a user to keep their own email on update', function (): void {
+    $token = usersAdminToken();
+    $target = User::factory()->create(['email' => 'same@example.test']);
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['email' => 'same@example.test', 'name' => 'Renamed'])
+        ->assertOk();
+});
+
 // ── Show ──────────────────────────────────────────────────────────────────────
 
 it('shows a single user', function (): void {

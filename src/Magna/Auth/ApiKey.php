@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Config;
 use Magna\Users\User;
 
 /**
@@ -81,7 +82,9 @@ class ApiKey extends Model
             return $this->rate_limit_per_minute;
         }
 
-        return $this->isManagement() ? 120 : 1000;
+        return $this->isManagement()
+            ? Config::integer('magna.token_rate_limit.management', 120)
+            : Config::integer('magna.token_rate_limit.delivery', 1000);
     }
 
     /**

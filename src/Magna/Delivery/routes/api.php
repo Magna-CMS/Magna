@@ -14,7 +14,7 @@ use Magna\Delivery\Controllers\PreviewTokenController;
 | Magna Delivery — REST API routes
 |--------------------------------------------------------------------------
 | Prefix: /api/v1  (set in DeliveryServiceProvider)
-| Delivery endpoints: delivery or management tokens accepted.
+| Delivery endpoints: a delivery-scope token is required (management tokens get 403).
 | Management-only endpoints: management token required.
 */
 
