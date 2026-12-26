@@ -52,3 +52,28 @@ it('prunes only stale raw uploads directly under media/', function (): void {
     $disk->assertExists('media/new-raw.png');
     $disk->assertExists('media/2026/12/managed.png');
 });
+
+it('never deletes a stored upload outside the raw upload directory', function (): void {
+    Storage::fake('public');
+    Storage::disk('public')->put('branding/logo.txt', 'hello');
+
+    app(MediaUploadService::class)->ingestStoredUpload('public', 'branding/logo.txt');
+
+    Storage::disk('public')->assertExists('branding/logo.txt');
+});
+
+it('never prunes a stale media/ root file that a library row still points at', function (): void {
+    Storage::fake('public');
+    $disk = Storage::disk('public');
+    $disk->put('media/legacy.png', 'x');
+    $disk->put('media/orphan.png', 'x');
+    foreach (['media/legacy.png', 'media/orphan.png'] as $path) {
+        touch($disk->path($path), now()->subDays(3)->getTimestamp());
+    }
+    Media::factory()->create(['mime_type' => 'image/png', 'path' => 'media/legacy.png']);
+
+    $this->artisan('magna:media:prune-orphans')->assertSuccessful();
+
+    $disk->assertExists('media/legacy.png');
+    $disk->assertMissing('media/orphan.png');
+});

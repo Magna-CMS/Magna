@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Magna\Frontend\Forms\SignedFormTimestamp;
 use Tests\TestCase;
@@ -140,4 +142,13 @@ it('still verifies a stamp the Forms plugin issued before the move into core', f
     $legacy = $issuedAt.'.'.hash_hmac('sha256', 'magna-forms:'.$issuedAt, (string) config('app.key'));
 
     expect(SignedFormTimestamp::passes($legacy, 'magna-forms', 2))->toBeTrue();
+});
+
+it('keeps the form-token budget out of the shared unprefixed throttle bucket', function (): void {
+    $limiter = RateLimiter::limiter('magna-form-token');
+
+    $limit = $limiter(Request::create('/_magna/form-token', 'GET', server: ['REMOTE_ADDR' => '203.0.113.9']));
+
+    expect($limit->key)->toBe('magna-form-token|203.0.113.9')
+        ->and($limit->maxAttempts)->toBe(config()->integer('magna.forms.token_throttle'));
 });
