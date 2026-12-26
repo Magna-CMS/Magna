@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Magna\Audit\AuditLog;
 use Magna\Auth\Role;
 use Magna\Users\User;
 use Tests\TestCase;
@@ -109,6 +110,51 @@ it('returns 403 when viewer tries to update a user', function (): void {
     $this->withToken($token)
         ->putJson('/api/v1/manage/users/'.$target->id, ['name' => 'Hacked'])
         ->assertForbidden();
+});
+
+it('records an audit entry with the before and after values on update', function (): void {
+    $token = usersAdminToken();
+    $target = User::factory()->create(['name' => 'Old Name']);
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['name' => 'New Name'])
+        ->assertOk();
+
+    $log = AuditLog::query()->where('action', 'users.updated')->first();
+
+    expect($log)->not->toBeNull()
+        ->and($log->subject_id)->toBe($target->id)
+        ->and($log->before)->toBe(['name' => 'Old Name'])
+        ->and($log->after)->toBe(['name' => 'New Name']);
+});
+
+it('refuses a non-super-admin editing a super admin and leaves the account untouched', function (): void {
+    $token = usersAdminToken();
+    $superRole = Role::factory()->create(['is_super_admin' => true]);
+    $target = User::factory()->create(['email' => 'root@example.com']);
+    $target->assignRole($superRole);
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['email' => 'attacker@example.com', 'status' => 'suspended'])
+        ->assertForbidden();
+
+    expect($target->fresh()->email)->toBe('root@example.com')
+        ->and(AuditLog::query()->where('action', 'users.updated')->exists())->toBeFalse();
+});
+
+it('lets a super admin edit another super admin', function (): void {
+    $superRole = Role::factory()->create(['is_super_admin' => true]);
+    $actor = User::factory()->create();
+    $actor->assignRole($superRole);
+    $result = $actor->createToken('mgmt', ['management'], now()->addDay());
+    $result->accessToken->forceFill(['scope' => 'management'])->save();
+
+    $target = User::factory()->create();
+    $target->assignRole($superRole);
+
+    $this->withToken($result->plainTextToken)
+        ->putJson('/api/v1/manage/users/'.$target->id, ['name' => 'Renamed'])
+        ->assertOk();
 });
 
 // ── Assign role ───────────────────────────────────────────────────────────────

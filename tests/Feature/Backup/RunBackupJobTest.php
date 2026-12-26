@@ -19,7 +19,7 @@ beforeEach(function (): void {
     Cache::forget('magna.backup.run.progress');
 
     $settings = BackupSettings::get();
-    $settings->disk = 'public'; // StorageSettings default is 'local' — must not collide
+    $settings->disk = 'server'; // StorageSettings default is 'local' — must not collide
     $settings->include_database = false; // no sqlite3/mysqldump dependency in the automated suite
     $settings->include_files = false;
     $settings->include_config = true;
@@ -27,7 +27,7 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    Storage::disk('public')->deleteDirectory((string) config('backup.backup.name'));
+    Storage::disk('magna_backups')->deleteDirectory((string) config('backup.backup.name'));
     Cache::forget('magna.backup.run.lock');
     Cache::forget('magna.backup.run.progress');
 });
@@ -41,7 +41,7 @@ it('runs a manual backup, records a success run, and audits it', function (): vo
         ->and($run->type)->toBe(BackupRun::TYPE_MANUAL)
         ->and($run->status)->toBe(BackupRun::STATUS_SUCCESS)
         ->and($run->triggered_by)->toBe('user-123')
-        ->and($run->disk)->toBe('public')
+        ->and($run->disk)->toBe('magna_backups')
         ->and($run->size_bytes)->toBeGreaterThan(0)
         ->and($run->started_at)->not->toBeNull()
         ->and($run->finished_at)->not->toBeNull();

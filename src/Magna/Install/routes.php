@@ -10,6 +10,7 @@ use Magna\Install\Http\Middleware\EnsureNotInstalled;
 // port-scanning oracle by whoever finds an uninstalled site first.
 Route::middleware(['web', EnsureNotInstalled::class, 'throttle:30,1'])->prefix('install')->group(function (): void {
     Route::get('/', [InstallController::class, 'requirements']);
+    Route::post('/verify', [InstallController::class, 'verify']);
     Route::get('/site', [InstallController::class, 'site']);
     Route::post('/site', [InstallController::class, 'storeSite']);
     Route::get('/database', [InstallController::class, 'database']);

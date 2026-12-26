@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\ValidationException;
+use Magna\Content\EncryptedFieldRedactor;
 use Magna\Content\Entry;
 use Magna\Content\EntryAuditRecorder;
 use Magna\Content\EntryManager;
@@ -131,7 +132,8 @@ class EntryController extends ManagementController
 
         $entry = $this->findOrFail(Entry::type($type), $id, 'Entry');
 
-        $atRaw = $request->input('publish_at');
+        $validated = $request->validate(['publish_at' => ['nullable', 'date']]);
+        $atRaw = $validated['publish_at'] ?? null;
         $at = is_string($atRaw) ? Carbon::parse($atRaw) : null;
 
         $entry = $this->manager->publish($entry, $at, $this->actorId());
@@ -178,7 +180,7 @@ class EntryController extends ManagementController
     public function revisions(Request $request, string $type, string $id): JsonResponse
     {
         Gate::authorize("content.{$type}.view");
-        $this->resolveTypeOrFail($this->schema, $type);
+        $contentType = $this->resolveTypeOrFail($this->schema, $type);
 
         $entry = $this->findOrFail(Entry::type($type), $id, 'Entry');
 
@@ -194,7 +196,7 @@ class EntryController extends ManagementController
             'entry_id' => $r->entry_id,
             'entry_type' => $r->entry_type,
             'author_id' => $r->author_id,
-            'payload' => $r->payload,
+            'payload' => EncryptedFieldRedactor::redactPayload($r->payload, $contentType),
             'created_at' => $r->created_at->toIso8601String(),
         ])->all();
 

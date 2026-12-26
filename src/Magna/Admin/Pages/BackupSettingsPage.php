@@ -25,8 +25,8 @@ use Magna\Backup\BackupPlanPersister;
 use Magna\Backup\BackupRun;
 use Magna\Backup\Jobs\RestoreBackupJob;
 use Magna\Backup\Jobs\RunBackupJob;
+use Magna\Backup\RestoreAuthorizer;
 use Magna\Settings\BackupSettings;
-use Magna\Users\User;
 
 /**
  * Backup Manager settings. Unlike the other *SettingsPage classes, this one
@@ -100,7 +100,6 @@ class BackupSettingsPage extends Page implements HasForms
     private const DRIVER_OPTIONS = [
         'server' => 'This server (private folder)',
         'local' => 'Local filesystem (media disk)',
-        'public' => 'Public (local, web-accessible)',
         's3' => 'Amazon S3',
         's3-like' => 'S3-compatible (R2, MinIO, etc.)',
     ];
@@ -147,7 +146,7 @@ class BackupSettingsPage extends Page implements HasForms
     private function encryptionSection(): Section
     {
         return Section::make('Encryption')
-            ->description('Required whenever the primary or secondary destination is S3/S3-compatible — the archive leaves the server, so it must be encrypted before it does. Not required for local/public, where it never leaves the filesystem.')
+            ->description('Required whenever the primary or secondary destination is S3/S3-compatible (the archive leaves the server) or the backup includes files (the archive then contains the environment file, with the application key and credentials).')
             ->schema([
                 TextInput::make('encryption_password')
                     ->label('Encryption password')
@@ -324,11 +323,7 @@ class BackupSettingsPage extends Page implements HasForms
                 ->label('Import backup')
                 ->icon('heroicon-o-arrow-up-tray')
                 ->color('danger')
-                ->visible(function (): bool {
-                    $user = User::current();
-
-                    return $user !== null && $user->isSuperAdmin() && $user->can('backup.restore');
-                })
+                ->visible(fn (): bool => RestoreAuthorizer::permitted())
                 ->schema([
                     Placeholder::make('warning')
                         ->hiddenLabel()
@@ -365,6 +360,8 @@ class BackupSettingsPage extends Page implements HasForms
                 ->modalSubmitActionLabel('Import & restore')
                 ->requiresConfirmation()
                 ->action(function (array $data): void {
+                    RestoreAuthorizer::authorize();
+
                     $userId = auth()->id();
 
                     // The password never becomes a plain job-queue property —

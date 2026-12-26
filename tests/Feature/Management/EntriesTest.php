@@ -360,3 +360,17 @@ it('renders a SchemaException from a management route as the message 400 shape',
         ->assertStatus(400)
         ->assertExactJson(['message' => 'The schema said no.']);
 });
+
+it('rejects an unparseable publish_at with 422 instead of a 500', function (): void {
+    setupBlogType();
+    $user = editorUser();
+
+    $entry = Entry::type('blog')->create(['title' => 'Draft', 'slug' => 'draft-bad-date', 'status' => EntryStatus::Draft, 'locale' => '']);
+
+    $this->withToken(mgmtToken($user))
+        ->postJson('/api/v1/manage/entries/blog/'.$entry->id.'/publish', ['publish_at' => 'not a date at all'])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['publish_at']);
+
+    expect(Entry::type('blog')->find($entry->id)?->status)->toBe(EntryStatus::Draft);
+});

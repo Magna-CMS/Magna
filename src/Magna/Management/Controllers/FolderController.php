@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Magna\Audit\AuditLog;
 use Magna\Media\Http\Resources\MediaFolderResource;
 use Magna\Media\MediaFolder;
 use Symfony\Component\HttpFoundation\Response;
@@ -56,6 +57,14 @@ class FolderController extends ManagementController
             'path' => $path,
         ]);
 
+        AuditLog::record(
+            action: 'media.folder_created',
+            actorId: $this->actorId(),
+            ip: $request->ip(),
+            subject: $folder,
+            after: ['name' => $folder->name, 'path' => $folder->path],
+        );
+
         return response()->json(['data' => MediaFolderResource::make($folder)], 201);
     }
 
@@ -65,7 +74,17 @@ class FolderController extends ManagementController
 
         $record = $this->findOrFail(MediaFolder::query(), $folder, 'Folder');
 
+        $before = ['name' => $record->name, 'path' => $record->path];
+
         $record->delete();
+
+        AuditLog::record(
+            action: 'media.folder_deleted',
+            actorId: $this->actorId(),
+            ip: $request->ip(),
+            subject: $record,
+            before: $before,
+        );
 
         return response()->noContent();
     }

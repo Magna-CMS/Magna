@@ -265,6 +265,16 @@ class RestoreService
         $command = [
             'psql',
             '-h', $this->connectionConfigString($connection, 'host', '127.0.0.1'),
+        ];
+
+        $port = $this->connectionConfigString($connection, 'port');
+        if ($port !== '') {
+            $command[] = '-p';
+            $command[] = $port;
+        }
+
+        $command = [
+            ...$command,
             '-U', $this->connectionConfigString($connection, 'username'),
             '-d', $this->connectionConfigString($connection, 'database'),
             '-f', $dumpFile,

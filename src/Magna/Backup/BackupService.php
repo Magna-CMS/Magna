@@ -77,6 +77,10 @@ class BackupService
             throw BackupConfigurationException::secondaryCollidesWithPrimary();
         }
 
+        if ($settings->usesPublicDisk()) {
+            throw BackupConfigurationException::publicDisk();
+        }
+
         if ($settings->encryptionMisconfigured()) {
             throw BackupConfigurationException::encryptionMisconfigured();
         }

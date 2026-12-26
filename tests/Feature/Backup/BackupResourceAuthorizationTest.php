@@ -7,11 +7,14 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Magna\Admin\Resources\BackupResource;
+use Magna\Auth\Http\Middleware\EnsureTwoFactorEnrolled;
 use Magna\Auth\Role;
 use Magna\Backup\BackupRun;
 use Magna\Backup\Jobs\RunBackupJob;
+use Magna\Backup\RestoreAuthorizer;
 use Magna\Settings\BackupSettings;
 use Magna\Users\User;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
@@ -24,7 +27,7 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    Storage::disk('public')->deleteDirectory((string) config('backup.backup.name'));
+    Storage::disk('magna_backups')->deleteDirectory((string) config('backup.backup.name'));
 });
 
 it('denies viewing backup history with zero backup permissions', function (): void {
@@ -72,7 +75,7 @@ it('never allows creating, editing, or deleting backup run records through the r
 
 it('downloads a completed backup when the user holds backup.manage', function (): void {
     $settings = BackupSettings::get();
-    $settings->disk = 'public';
+    $settings->disk = 'server';
     $settings->include_database = false;
     $settings->include_files = false;
     $settings->include_config = true;
@@ -115,4 +118,36 @@ it('404s for a run that has no successful archive', function (): void {
     $response = $this->get(route('magna.backup.download', $run));
 
     $response->assertNotFound();
+});
+
+it('puts the backup download behind the 2FA enrollment gate and a throttle', function (): void {
+    $middleware = app('router')->getRoutes()->getByName('magna.backup.download')?->gatherMiddleware() ?? [];
+
+    expect($middleware)->toContain(EnsureTwoFactorEnrolled::class)
+        ->and(collect($middleware)->contains(fn ($m): bool => is_string($m) && str_starts_with($m, 'throttle:')))->toBeTrue();
+});
+
+it('re-checks restore authorisation on the server, not only in the visible() closure', function (): void {
+    $withPermission = Role::factory()->create();
+    $withPermission->grant('backup.restore');
+
+    $notSuper = User::factory()->create(['two_factor_confirmed_at' => now()]);
+    $notSuper->assignRole($withPermission);
+    $this->actingAs($notSuper);
+
+    expect(RestoreAuthorizer::permitted())->toBeFalse()
+        ->and(fn () => RestoreAuthorizer::authorize())->toThrow(HttpException::class);
+
+    $superRole = Role::factory()->create(['is_super_admin' => true]);
+    $super = User::factory()->create(['two_factor_confirmed_at' => now()]);
+    $super->assignRole($superRole);
+    $this->actingAs($super);
+
+    expect(RestoreAuthorizer::permitted())->toBeTrue();
+    RestoreAuthorizer::authorize();
+
+    $noPermission = User::factory()->create(['two_factor_confirmed_at' => now()]);
+    $this->actingAs($noPermission);
+
+    expect(fn () => RestoreAuthorizer::authorize())->toThrow(Exception::class);
 });
