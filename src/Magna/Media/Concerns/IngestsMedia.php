@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Magna\Media\Concerns;
 
 use Illuminate\Support\Facades\Storage;
-use Magna\Media\MediaIngestor;
+use Magna\Media\MediaUploadService;
 
 /**
  * Registers files uploaded through a Filament form field into the central
@@ -44,13 +44,12 @@ trait IngestsMedia
         }
 
         try {
-            $absolute = Storage::disk($disk)->path($path);
-            if (! is_file($absolute)) {
+            if (! is_file(Storage::disk($disk)->path($path))) {
                 return null;
             }
 
-            return app(MediaIngestor::class)
-                ->ingest($absolute, basename($path), 'public')
+            return app(MediaUploadService::class)
+                ->ingestStoredUpload($disk, $path)
                 ->path;
         } catch (\Throwable) {
             return null;

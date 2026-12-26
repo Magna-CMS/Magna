@@ -9,19 +9,18 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Gate;
 use Magna\Audit\AuditLog;
-use Magna\Media\Events\MediaCreated;
 use Magna\Media\Events\MediaDeleted;
 use Magna\Media\Exceptions\MediaIngestException;
 use Magna\Media\Exceptions\MimeTypeNotAllowedException;
 use Magna\Media\Http\Resources\MediaResource;
 use Magna\Media\Media;
-use Magna\Media\MediaIngestor;
+use Magna\Media\MediaUploadService;
 use Symfony\Component\HttpFoundation\Response;
 
 class MediaController extends ManagementController
 {
     public function __construct(
-        private readonly MediaIngestor $ingestor,
+        private readonly MediaUploadService $uploads,
     ) {}
 
     public function store(Request $request): JsonResponse
@@ -45,7 +44,7 @@ class MediaController extends ManagementController
         $folderId = is_string($folderId) ? $folderId : null;
 
         try {
-            $media = $this->ingestor->ingest(
+            $media = $this->uploads->ingest(
                 $tmpPath,
                 $file->getClientOriginalName(),
                 alt: $altText !== '' ? $altText : null,
@@ -57,8 +56,6 @@ class MediaController extends ManagementController
         } catch (MediaIngestException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
-
-        event(new MediaCreated($media, $this->actorId()));
 
         AuditLog::record(
             action: 'media.uploaded',
