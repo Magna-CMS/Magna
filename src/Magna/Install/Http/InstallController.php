@@ -9,6 +9,7 @@ use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Magna\Auth\PasswordRules;
 use Magna\Auth\Role;
@@ -174,16 +175,20 @@ class InstallController extends Controller
             'password' => ['required', 'string', 'confirmed', PasswordRules::defaults()],
         ]);
 
-        $user = User::query()->create([
-            'name' => $request->string('name')->toString(),
-            'email' => $request->string('email')->toString(),
-            'password' => $request->string('password')->toString(),
-            'status' => UserStatus::Active,
-        ]);
+        // One unit: if marking the install fails, no account is left behind to
+        // make the installer 404 forever on a site that is not installed.
+        DB::transaction(function () use ($request, $paths): void {
+            $user = User::query()->create([
+                'name' => $request->string('name')->toString(),
+                'email' => $request->string('email')->toString(),
+                'password' => $request->string('password')->toString(),
+                'status' => UserStatus::Active,
+            ]);
 
-        $user->assignRole('super-admin');
+            $user->assignRole('super-admin');
 
-        Installer::markInstalled($paths);
+            Installer::markInstalled($paths);
+        });
 
         try {
             Artisan::call('storage:link', ['--force' => true]);

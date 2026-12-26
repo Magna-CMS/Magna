@@ -223,6 +223,26 @@ it('keeps the installer closed when MAGNA_INSTALLED=false but accounts already e
     $this->post('/install/verify', ['install_token' => 'x'])->assertNotFound();
 });
 
+it('leaves no account behind when the install cannot be marked complete', function (): void {
+    $sqlitePath = database_path('magna-test-install.sqlite');
+    $this->withSession(['magna_install_verified' => true])
+        ->post('/install/database', ['driver' => 'sqlite', 'sqlite_path' => $sqlitePath])
+        ->assertRedirect('/install/account');
+
+    // A lock path beneath a regular file can never be written.
+    config(['magna.install.lock_path' => $this->dir.'/.env/installed.json']);
+    $this->withoutExceptionHandling();
+
+    expect(fn () => $this->withSession(['magna_install_verified' => true])->post('/install/account', [
+        'name' => 'Ada Admin',
+        'email' => 'ada@example.com',
+        'password' => 'a-very-long-passw0rd-7',
+        'password_confirmation' => 'a-very-long-passw0rd-7',
+    ]))->toThrow(ErrorException::class);
+
+    expect(User::query()->count())->toBe(0);
+});
+
 // ── A-02: storeSite requires magna_install_verified session flag ──────────────
 
 it('storeSite rejects POST without magna_install_verified session flag', function (): void {
