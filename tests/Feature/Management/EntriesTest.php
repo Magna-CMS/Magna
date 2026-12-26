@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Route;
 use Magna\Auth\Role;
 use Magna\Content\ContentType;
 use Magna\Content\Entry;
+use Magna\Content\EntryManager;
 use Magna\Content\EntryStatus;
 use Magna\Content\Exceptions\SchemaException;
 use Magna\Content\FieldTypeRegistry;
@@ -359,4 +360,79 @@ it('renders a SchemaException from a management route as the message 400 shape',
     $this->getJson('/api/v1/manage/_schema-exception-probe')
         ->assertStatus(400)
         ->assertExactJson(['message' => 'The schema said no.']);
+});
+
+// ── Publish: publish_at validation and draft copies ──────────────────────────
+
+function publishedBlogWithDraftCopy(): array
+{
+    $original = Entry::type('blog')->create([
+        'title' => 'Live',
+        'slug' => 'live',
+        'status' => EntryStatus::Published,
+        'locale' => '',
+        'published_at' => now()->subDay(),
+    ]);
+
+    $draft = app(EntryManager::class)->createDraftOf($original);
+
+    return [$original, $draft];
+}
+
+it('returns 422 for a malformed publish_at', function (): void {
+    setupBlogType();
+    $user = editorUser();
+
+    $entry = Entry::type('blog')->create([
+        'title' => 'Draft',
+        'slug' => 'draft',
+        'status' => EntryStatus::Draft,
+        'locale' => '',
+    ]);
+
+    $this->withToken(mgmtToken($user))
+        ->postJson('/api/v1/manage/entries/blog/'.$entry->id.'/publish', ['publish_at' => 'not-a-date'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('publish_at', 'errors');
+
+    expect(Entry::type('blog')->find($entry->id)?->status)->toBe(EntryStatus::Draft);
+});
+
+it('returns 422 when publish_at is given for a draft copy', function (): void {
+    setupBlogType();
+    $user = editorUser();
+    [$original, $draft] = publishedBlogWithDraftCopy();
+
+    $this->withToken(mgmtToken($user))
+        ->postJson('/api/v1/manage/entries/blog/'.$draft->id.'/publish', ['publish_at' => now()->addWeek()->toIso8601String()])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('publish_at', 'errors');
+
+    expect(Entry::type('blog')->find($draft->id))->not->toBeNull()
+        ->and(Entry::type('blog')->find($original->id)?->status)->toBe(EntryStatus::Published);
+});
+
+it('still publishes a draft copy immediately when no publish_at is given', function (): void {
+    setupBlogType();
+    $user = editorUser();
+    [$original, $draft] = publishedBlogWithDraftCopy();
+    $draft->update(['title' => 'Edited']);
+
+    $this->withToken(mgmtToken($user))
+        ->postJson('/api/v1/manage/entries/blog/'.$draft->id.'/publish')
+        ->assertOk();
+
+    expect(Entry::type('blog')->find($original->id)?->title)->toBe('Edited')
+        ->and(Entry::type('blog')->find($draft->id))->toBeNull();
+});
+
+it('refuses to schedule a draft copy at the manager level', function (): void {
+    setupBlogType();
+    [$original, $draft] = publishedBlogWithDraftCopy();
+
+    expect(fn () => app(EntryManager::class)->publish($draft, now()->addWeek()))
+        ->toThrow(SchemaException::class);
+
+    expect(Entry::type('blog')->find($draft->id))->not->toBeNull()
+        ->and(Entry::type('blog')->find($original->id)?->title)->toBe('Live');
 });
