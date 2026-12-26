@@ -58,6 +58,7 @@ function catalogEntry(string $package, string $name): array
 
 beforeEach(function (): void {
     Cache::flush();
+    recordMagnaPagesEnabled();
 });
 
 it('drops the cached catalog so the Refresh button re-fetches', function (): void {

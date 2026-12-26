@@ -12,8 +12,10 @@ use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\Facades\Log;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 use Magna\Admin\Concerns\ManagesThemeDemoContent;
+use Magna\Admin\Concerns\RequiresMagnaPages;
 use Magna\Admin\Concerns\ShowsMarketplaceDetails;
 use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
+use Magna\Licensing\Concerns\ClaimsFreeProducts;
 use Magna\Licensing\LicenseClient;
 use Magna\Licensing\LicenseInstaller;
 use Magna\Marketplace\MarketplaceClient;
@@ -47,9 +49,11 @@ class ThemesPage extends Page
         // imports demo content if "Include demo content" was ticked.
         onOrderSettled as installSettledOrder;
     }
+    use ClaimsFreeProducts;
 
     // Remove and switch, with the option to take a theme's demo content out.
     use ManagesThemeDemoContent;
+    use RequiresMagnaPages;
 
     // "See more" on a Browse card: the full store listing in a modal.
     use ShowsMarketplaceDetails;
@@ -321,62 +325,26 @@ class ThemesPage extends Page
     /**
      * Get a free theme from the Browse tab: claim its zero-cost licence into
      * the connected Magna Account, then install it — one click, the same
-     * signed archive pipe a purchase uses.
+     * signed archive pipe a purchase uses. The sequence itself lives in
+     * ClaimsFreeProducts, shared with the plugin catalog.
      *
      * Services arrive by Livewire method injection rather than container
      * lookups: this file's lookup count is pinned by the architecture ratchet.
      */
     public function getFree(string $package, LicenseClient $client, LicenseInstaller $installer, MarketplaceClient $marketplace): void
     {
-        if (! $this->requireConnectedAccount('A free theme is still added to your Magna Account, so connect one first.')) {
+        $message = $this->claimAndInstall(
+            $package,
+            'theme',
+            'A free theme is still added to your Magna Account, so connect one first.',
+            $client,
+            $installer,
+            $marketplace,
+        );
+
+        if ($message === null) {
             return;
         }
-
-        $result = $client->claimFree($package);
-
-        if ($result['ok'] !== true) {
-            Notification::make()
-                ->title('Could not get this theme')
-                ->body(is_string($result['message'] ?? null) ? $result['message'] : 'The marketplace refused this request.')
-                ->danger()
-                ->send();
-
-            return;
-        }
-
-        $client->forgetCache();
-
-        // The licence the claim returned — idempotent, so on a repeat claim
-        // it is the usable one the account already holds, not merely the
-        // newest wallet row (which could be an older, revoked one). The
-        // wallet is the fallback for a reply without an id.
-        $license = is_array($result['license'] ?? null) ? $result['license'] : [];
-        $claimedId = $license['id'] ?? null;
-        $licenseId = is_numeric($claimedId) ? (int) $claimedId : $this->walletLicenseIdFor($package);
-
-        if ($licenseId === null) {
-            Notification::make()
-                ->title('Added to your Magna Account')
-                ->body('Install it from the Account Centre.')
-                ->success()
-                ->send();
-
-            return;
-        }
-
-        try {
-            $message = $installer->installLicense($licenseId, $package);
-        } catch (Throwable $e) {
-            Notification::make()
-                ->title('Added to your account — but the install did not finish')
-                ->body($e->getMessage().' Install it from the Account Centre.')
-                ->warning()
-                ->send();
-
-            return;
-        }
-
-        $marketplace->clearCache();
 
         Notification::make()->title($message)->body($this->afterInstall($package) ?? 'Activate it under Installed when you are ready.')->success()->send();
 
