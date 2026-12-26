@@ -6,6 +6,8 @@ namespace Magna\Media\Console;
 
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
+use Magna\Media\Media;
+use Magna\Media\MediaUploadService;
 
 /**
  * Removes raw upload-field leftovers from the media disk.
@@ -15,7 +17,8 @@ use Illuminate\Support\Facades\Storage;
  * validation never passed) leaves that file behind, publicly reachable.
  * Managed library files always live in `media/YYYY/mm/` or
  * `media/conversions/`, so any FILE sitting directly in `media/` and older
- * than the cutoff is an orphan.
+ * than the cutoff is an orphan, unless a magna_media row still points at it
+ * (legacy rows), in which case it is never touched.
  */
 class MediaPruneOrphanUploadsCommand extends Command
 {
@@ -31,9 +34,22 @@ class MediaPruneOrphanUploadsCommand extends Command
         $diskName = config('magna.media.disk', 'public');
         $disk = Storage::disk(is_string($diskName) ? $diskName : 'public');
 
-        $deleted = 0;
-        foreach ($disk->files('media') as $file) {
+        $stale = [];
+        foreach ($disk->files(MediaUploadService::RAW_UPLOAD_DIRECTORY) as $file) {
             if ($disk->lastModified($file) < $cutoff) {
+                $stale[] = $file;
+            }
+        }
+
+        $deleted = 0;
+        foreach (array_chunk($stale, 500) as $chunk) {
+            $registered = Media::query()->whereIn('path', $chunk)->pluck('path')->flip();
+
+            foreach ($chunk as $file) {
+                if ($registered->has($file)) {
+                    continue;
+                }
+
                 $disk->delete($file);
                 $deleted++;
             }

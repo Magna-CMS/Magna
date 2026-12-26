@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Magna\Frontend;
 
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Support\ServiceProvider;
 use Magna\Frontend\Forms\FormTokenController;
@@ -34,9 +37,17 @@ final class FrontendServiceProvider extends ServiceProvider
         // block views that already live under the same namespace.
         $this->loadViewsFrom(__DIR__.'/resources/views', 'magna');
 
-        $throttle = config('magna.forms.token_throttle');
+        // Named limiter, not an inline `throttle:N,1`: the inline form keys on
+        // an unprefixed domain|ip hash that any other unprefixed throttle route
+        // shares, so this endpoint's budget would be spent by unrelated routes.
+        RateLimiter::for('magna-form-token', function (Request $request): Limit {
+            $perMinute = config('magna.forms.token_throttle');
 
-        Route::middleware(['web', 'throttle:'.(is_int($throttle) && $throttle > 0 ? $throttle : 60).',1'])
+            return Limit::perMinute(is_int($perMinute) && $perMinute > 0 ? $perMinute : 60)
+                ->by('magna-form-token|'.$request->ip());
+        });
+
+        Route::middleware(['web', 'throttle:magna-form-token'])
             ->get('/_magna/form-token', FormTokenController::class)
             ->name('magna.form-token');
     }
