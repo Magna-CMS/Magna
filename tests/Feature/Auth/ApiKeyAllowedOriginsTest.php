@@ -46,6 +46,12 @@ it('refuses a restricted delivery key from another origin', function (): void {
         ->assertExactJson(['message' => 'This API key is not allowed from this origin.']);
 });
 
+it('matches an allowlist entry carrying the default port against the bare browser origin', function (): void {
+    $headers = allowedOriginsCredentials('delivery', ['https://app.example.com:443']) + ['Origin' => 'https://app.example.com'];
+
+    $this->getJson('/_test/allowed-origins', $headers)->assertOk();
+});
+
 it('treats a different port as a different origin', function (): void {
     $headers = allowedOriginsCredentials('delivery', ['https://app.example.com']) + ['Origin' => 'https://app.example.com:8443'];
 
