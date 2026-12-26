@@ -7,6 +7,7 @@ namespace Magna\Management\Controllers;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Validation\Rule;
 use Magna\Users\Http\Resources\UserResource;
 use Magna\Users\User;
 
@@ -43,7 +44,7 @@ class UserController extends ManagementController
 
         $validated = $request->validate([
             'name' => ['sometimes', 'string', 'max:255'],
-            'email' => ['sometimes', 'email', 'max:255'],
+            'email' => ['sometimes', 'email', 'max:255', Rule::unique(User::class, 'email')->ignore($record->getKey())],
             'status' => ['sometimes', 'string', 'in:active,suspended'],
         ]);
 
