@@ -10,10 +10,13 @@ use Illuminate\Support\Facades\Gate;
 use Magna\Audit\AuditLog;
 use Magna\Settings\GeneralSettings;
 use Magna\Settings\MailSettings;
+use Magna\Settings\SettingsInputApplier;
 use Magna\Settings\StorageSettings;
 
 class SettingController extends ManagementController
 {
+    public function __construct(private readonly SettingsInputApplier $input) {}
+
     public function index(): JsonResponse
     {
         Gate::authorize('settings.view');
@@ -48,11 +51,7 @@ class SettingController extends ManagementController
 
         $before = $settings->toArray(maskSecrets: true);
 
-        foreach ($values as $key => $value) {
-            if (property_exists($settings, $key)) {
-                $settings->{$key} = $value;
-            }
-        }
+        $this->input->apply($settings, $values);
 
         $settings->save();
 

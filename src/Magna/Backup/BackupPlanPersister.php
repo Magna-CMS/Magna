@@ -34,13 +34,14 @@ class BackupPlanPersister
         $settings = BackupSettings::get();
 
         $this->hydrateDestinations($settings, $data);
+        // Before the safety check: what the archive includes decides whether
+        // it must be encrypted. Nothing is persisted unless the check passes.
+        $this->hydrateSchedule($settings, $data);
 
         $rejection = $this->rejectUnsafePlan($settings, $data);
         if ($rejection !== null) {
             return $rejection;
         }
-
-        $this->hydrateSchedule($settings, $data);
 
         $settings->save();
 
@@ -118,8 +119,12 @@ class BackupPlanPersister
             return $this->rejected('The secondary destination resolves to the same place as the primary — that is not a second copy. Pick a genuinely different disk, bucket, or path.');
         }
 
+        if ($settings->usesPublicDisk()) {
+            return $this->rejected('The public disk is served over HTTP and cannot hold a backup archive. Pick the private server folder, the local disk or a bucket.');
+        }
+
         if ($settings->encryptionMisconfigured()) {
-            return $this->rejected('A bucket-based destination (S3/S3-compatible) is configured without an encryption password. Set one before saving.');
+            return $this->rejected('Set an encryption password before saving: the archive either leaves the server (S3/S3-compatible destination) or includes the environment file (files backup).');
         }
 
         if (FormStateCoercion::string($data, 'frequency', 'daily') === 'custom_cron') {

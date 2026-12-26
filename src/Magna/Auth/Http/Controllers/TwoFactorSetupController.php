@@ -77,6 +77,17 @@ class TwoFactorSetupController extends Controller
         /** @var User $user */
         $user = Auth::user();
 
+        // Replacing the secret of an account that already has 2FA confirmed
+        // is a downgrade of its second factor: the same proof `disable`
+        // asks for (the current password) is required first.
+        if ($user->two_factor_confirmed_at !== null) {
+            $request->validate(['password' => ['required', 'string']]);
+
+            if (! $this->passwordMatches($request, $user)) {
+                return response()->json(['message' => 'Invalid password.'], 422);
+            }
+        }
+
         $secret = $this->twoFactor->generateSecret();
 
         $user->forceFill([
@@ -127,7 +138,7 @@ class TwoFactorSetupController extends Controller
         /** @var User $user */
         $user = Auth::user();
 
-        if (! Hash::check($request->string('password')->toString(), (string) $user->getAuthPassword())) {
+        if (! $this->passwordMatches($request, $user)) {
             return response()->json(['message' => 'Invalid password.'], 422);
         }
 
@@ -178,5 +189,10 @@ class TwoFactorSetupController extends Controller
         }
 
         return response()->json(['recovery_codes' => $user->two_factor_recovery_codes ?? []]);
+    }
+
+    private function passwordMatches(Request $request, User $user): bool
+    {
+        return Hash::check($request->string('password')->toString(), (string) $user->getAuthPassword());
     }
 }

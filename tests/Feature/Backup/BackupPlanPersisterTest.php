@@ -19,9 +19,10 @@ function persistBackupPlan(array $overrides = []): array
 {
     return app(BackupPlanPersister::class)->persist($overrides + [
         'enabled' => true,
-        'disk' => 'public', // never collides with the default 'local' media disk
+        'disk' => 'server', // never collides with the default 'local' media disk
         'frequency' => 'daily',
         'run_at' => '02:00',
+        'include_files' => false,
         'retention_count' => 7,
         'retention_days' => 30,
     ]);
@@ -72,7 +73,7 @@ it('rejects a destination on the media disk with the destination-specific title'
 
 it('keeps stored secrets when the corresponding fields come in blank', function (): void {
     $settings = BackupSettings::get();
-    $settings->disk = 'public';
+    $settings->disk = 'server';
     $settings->s3_secret = 'original-secret';
     $settings->encryption_password = 'original-password';
     $settings->save();

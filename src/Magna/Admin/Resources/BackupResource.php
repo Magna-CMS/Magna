@@ -21,8 +21,8 @@ use Illuminate\Support\HtmlString;
 use Magna\Admin\Resources\BackupRun\ListBackupRuns;
 use Magna\Backup\BackupRun;
 use Magna\Backup\Jobs\RestoreBackupJob;
+use Magna\Backup\RestoreAuthorizer;
 use Magna\Support\Bytes;
-use Magna\Users\User;
 
 class BackupResource extends Resource
 {
@@ -162,8 +162,7 @@ class BackupResource extends Resource
                     ->icon('heroicon-o-arrow-uturn-left')
                     ->color('danger')
                     ->visible(fn (BackupRun $record): bool => $record->status === BackupRun::STATUS_SUCCESS
-                        && (User::current()?->isSuperAdmin() ?? false)
-                        && (auth()->user()?->can('backup.restore') ?? false))
+                        && RestoreAuthorizer::permitted())
                     ->schema([
                         Placeholder::make('warning')
                             ->hiddenLabel()
@@ -194,6 +193,8 @@ class BackupResource extends Resource
                     ->modalSubmitActionLabel('Restore')
                     ->requiresConfirmation()
                     ->action(function (BackupRun $record, array $data): void {
+                        RestoreAuthorizer::authorize();
+
                         $userId = auth()->id();
 
                         RestoreBackupJob::dispatch(

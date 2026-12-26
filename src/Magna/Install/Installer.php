@@ -5,13 +5,16 @@ declare(strict_types=1);
 namespace Magna\Install;
 
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Magna\MagnaServiceProvider;
 use Magna\Updater\Engine\PathGuard;
 use Magna\Updater\Footprint\InstalledFootprint;
 use Magna\Updater\Manifest\ReleaseManifest;
 use Magna\Updater\UpdatePaths;
 use RuntimeException;
+use Throwable;
 
 final class Installer
 {
@@ -24,6 +27,22 @@ final class Installer
         }
 
         return is_file(self::lockPath());
+    }
+
+    /**
+     * Whether an account already exists, whatever the lock file or the
+     * MAGNA_INSTALLED override say. The installer creates the first
+     * super-admin, so on a database that already has users it can only ever
+     * be a takeover. Kept out of isInstalled() because that must stay free of
+     * database access on a not-yet-installed host.
+     */
+    public static function hasAccounts(): bool
+    {
+        try {
+            return Schema::hasTable('users') && DB::table('users')->exists();
+        } catch (Throwable) {
+            return false;
+        }
     }
 
     /**
@@ -84,7 +103,7 @@ final class Installer
                 $manifest,
                 $delivered,
             );
-        } catch (\Throwable $e) {
+        } catch (Throwable $e) {
             Log::warning('magna: could not record the install footprint.', ['error' => $e->getMessage()]);
         }
     }
@@ -112,7 +131,7 @@ final class Installer
 
         try {
             return (int) now()->diffInMinutes(Carbon::parse($data['installed_at']));
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return PHP_INT_MAX;
         }
     }

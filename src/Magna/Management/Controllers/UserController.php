@@ -8,6 +8,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
+use Magna\Audit\AuditLog;
 use Magna\Users\Http\Resources\UserResource;
 use Magna\Users\User;
 
@@ -42,12 +43,21 @@ class UserController extends ManagementController
 
         $record = $this->findOrFail(User::query(), $user, 'User');
 
+        // Mirrors UserRoleController: 'users.manage' alone must never be
+        // enough to edit a super admin (email, suspension) — that takes a
+        // super admin, otherwise it is an account-takeover path.
+        $actor = auth()->user();
+        if ($record->isSuperAdmin() && ! ($actor instanceof User && $actor->isSuperAdmin())) {
+            return response()->json(['message' => 'Only a super admin can modify a super-admin account.'], 403);
+        }
+
         $validated = $request->validate([
             'name' => ['sometimes', 'string', 'max:255'],
             'email' => ['sometimes', 'email', 'max:255', Rule::unique(User::class, 'email')->ignore($record->getKey())],
             'status' => ['sometimes', 'string', 'in:active,suspended'],
         ]);
 
+        $before = $record->only(array_keys($validated));
         $record->fill($validated);
 
         // Stage 3 (C3-08): an admin-changed email previously inherited the
@@ -61,6 +71,15 @@ class UserController extends ManagementController
         }
 
         $record->save();
+
+        AuditLog::record(
+            action: 'users.updated',
+            actorId: $this->actorId(),
+            ip: $request->ip(),
+            subject: $record,
+            before: $before,
+            after: $record->only(array_keys($validated)),
+        );
 
         return response()->json(['data' => UserResource::make($record)]);
     }
