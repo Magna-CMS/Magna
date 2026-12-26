@@ -268,22 +268,22 @@ final class UpdateFinalizer
 
     /**
      * Never fails the update: the release is committed, and a forwarder that
-     * could not be corrected costs the site its media URLs, which it had
-     * already lost. The operator is told what to change by hand instead.
+     * could not be corrected leaves the site no worse than it was. The operator
+     * is told what to change by hand instead.
      */
     private function repairRootForwarder(): void
     {
         $report = $this->forwarder->repair();
 
         foreach ($report['repaired'] as $file) {
-            $this->log->line("Root forwarder {$file} corrected to match a fresh archive's.");
+            $this->log->line("Root forwarder {$file} corrected to the rules this release ships.");
         }
 
         if ($report['failed'] === []) {
             return;
         }
 
-        $body = 'PHP could not correct '.implode(' and ', $report['failed']).' at the site root. By hand: delete "storage|" from the deny list (or public media keeps answering 403), and in .htaccess add "DirectorySlash Off" inside "<IfModule mod_dir.c>" above the rewrite block (or the Themes page can loop with too many redirects).';
+        $body = 'PHP could not correct '.implode(' and ', $report['failed']).' at the site root, so public media can keep answering 403, Let\'s Encrypt renewal can keep failing and the Themes page can loop with too many redirects. By hand: delete "storage|" from the deny list if it is there, copy the "acme-challenge" rule above that list from the same file in the release archive, and in .htaccess add "DirectorySlash Off" inside "<IfModule mod_dir.c>" above the rewrite block.';
 
         Log::warning('[magna.updater] '.$body);
         $this->log->line($body);

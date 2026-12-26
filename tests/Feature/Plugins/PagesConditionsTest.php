@@ -15,7 +15,9 @@ use Illuminate\Support\Facades\DB;
 use Magna\Auth\Role;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
+use Magna\Pages\PagesSettings;
 use Magna\Plugins\PluginManager;
+use Magna\Settings\SettingsRepository;
 use Magna\Testing\PluginTestCase;
 use Magna\Users\User;
 
@@ -119,6 +121,13 @@ it('renders validated custom CSS declarations and drops everything dangerous', f
         ]],
     ], $author->id);
     $manager->publish($entry, actorId: $author->id);
+
+    // The trusted navigation snippet (top bar + prefetch) carries its own
+    // script and fixed positioning; this test is about what USER content
+    // can emit, so the snippet is switched off.
+    $nav = PagesSettings::get();
+    $nav->navigation_feedback = false;
+    app(SettingsRepository::class)->persist($nav);
 
     $html = $this->get('/custom-styled')->assertOk()->getContent();
 

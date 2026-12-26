@@ -31,6 +31,7 @@ uses(TestCase::class, RefreshDatabase::class);
 function freeThemeAdmin(bool $connected = true): User
 {
     config(['magna.themes_path' => dirname(__DIR__, 2).'/Fixtures/themes']);
+    recordMagnaPagesEnabled();
 
     $settings = AccountCentreSettings::get();
     $settings->connected = $connected;
