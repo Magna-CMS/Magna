@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Magna\Plugins\PluginRecord;
 use Tests\TestCase;
 
 // Feature/Install is exempt from RefreshDatabase on purpose: the installer
@@ -85,4 +86,22 @@ function devPluginVersion(string $package): string
     $version = devPluginManifest($package)['version'] ?? null;
 
     return is_string($version) ? $version : '0.0.0';
+}
+
+/**
+ * Record Magna Pages as installed and enabled — no files, no boot.
+ *
+ * The Themes page is a gate until Magna Pages is enabled (RequiresMagnaPages
+ * reads the plugins table). Tests about the theme list itself stand on this;
+ * a test that needs the plugin's code uses skipWithoutDevPlugin() + enable().
+ */
+function recordMagnaPagesEnabled(bool $enabled = true): void
+{
+    PluginRecord::query()->updateOrCreate(['name' => 'magna-cms/pages'], [
+        'display_name' => 'Magna Pages',
+        'version' => '1.0.0',
+        'enabled' => $enabled,
+        'base_path' => sys_get_temp_dir().'/magna-pages-record',
+        'manifest' => ['name' => 'magna-cms/pages'],
+    ]);
 }
