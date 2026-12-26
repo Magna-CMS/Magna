@@ -67,12 +67,18 @@ class BackupPruneCommand extends Command
 
     private function deleteArchive(BackupRun $run): void
     {
-        if ($run->disk === null || $run->path === null) {
+        $this->deleteFile($run->disk, $run->path);
+        $this->deleteFile($run->secondary_disk, $run->secondary_path);
+    }
+
+    private function deleteFile(?string $disk, ?string $path): void
+    {
+        if ($disk === null || $path === null) {
             return;
         }
 
         try {
-            Storage::disk($run->disk)->delete($run->path);
+            Storage::disk($disk)->delete($path);
         } catch (Throwable) {
             // Disk unreachable — still prune the DB row; nothing more we can
             // do about the orphaned file from here.
