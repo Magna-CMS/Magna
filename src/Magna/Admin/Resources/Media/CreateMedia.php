@@ -8,10 +8,14 @@ use Filament\Resources\Pages\CreateRecord;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Storage;
 use Magna\Admin\Resources\MediaResource;
+use Magna\Auth\Concerns\ResolvesActorId;
+use Magna\Media\Events\MediaCreated;
 use Magna\Media\MediaIngestor;
 
 class CreateMedia extends CreateRecord
 {
+    use ResolvesActorId;
+
     protected static string $resource = MediaResource::class;
 
     /**
@@ -52,6 +56,8 @@ class CreateMedia extends CreateRecord
         // The raw, unsanitized upload Filament wrote before this hook ran is
         // no longer needed — MediaIngestor stored its own sanitized copy.
         Storage::disk($disk)->delete($storedPath);
+
+        event(new MediaCreated($media, $this->actorId()));
 
         return $media;
     }
