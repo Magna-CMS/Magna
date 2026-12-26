@@ -23,4 +23,27 @@ class MediaSettings extends Settings
 
     /** Generate AVIF conversion presets for uploaded raster images (best-effort; skipped if GD lacks libavif). */
     public bool $avif_enabled = false;
+
+    /** The upload ceiling in bytes that applies to a content-sniffed MIME type. */
+    public function maxUploadBytesFor(string $mime): int
+    {
+        // Video and audio reuse the document size cap (raise
+        // max_document_upload_bytes if larger files are needed).
+        if (str_starts_with($mime, 'video/') || str_starts_with($mime, 'audio/')) {
+            return $this->max_document_upload_bytes;
+        }
+
+        if ($mime === 'image/svg+xml') {
+            return $this->max_svg_upload_bytes;
+        }
+
+        // Everything that is not a picture is a document as far as the ceiling
+        // is concerned. Asked this way round rather than by listing every type,
+        // because a list is what fell out of step when the allowlist grew: a
+        // spreadsheet added to one and not the other silently inherited the
+        // image limit, which is the smaller of the two.
+        return str_starts_with($mime, 'image/')
+            ? $this->max_image_upload_bytes
+            : $this->max_document_upload_bytes;
+    }
 }

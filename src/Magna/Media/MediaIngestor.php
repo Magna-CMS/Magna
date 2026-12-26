@@ -9,7 +9,6 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Intervention\Image\Drivers\Gd\Driver;
 use Intervention\Image\ImageManager;
-use Magna\Auth\Concerns\ResolvesActorId;
 use Magna\Media\Events\MediaCreated;
 use Magna\Media\Exceptions\MediaIngestException;
 use Magna\Media\Exceptions\MimeTypeNotAllowedException;
@@ -18,8 +17,6 @@ use Magna\Settings\MediaSettings;
 
 class MediaIngestor
 {
-    use ResolvesActorId;
-
     /**
      * THE allowlist: every content-sniffed MIME type the pipeline accepts,
      * mapped to the canonical extension it is stored under. Never trust file
@@ -96,31 +93,6 @@ class MediaIngestor
         'image/avif',
     ];
 
-    /** Resolves per-MIME size limits from MediaSettings at ingest time. */
-    private function maxSizeFor(string $mime): int
-    {
-        $s = MediaSettings::get();
-
-        // Video and audio reuse the document size cap (raise
-        // MediaSettings::max_document_upload_bytes if larger files are needed).
-        if (str_starts_with($mime, 'video/') || str_starts_with($mime, 'audio/')) {
-            return $s->max_document_upload_bytes;
-        }
-
-        if ($mime === 'image/svg+xml') {
-            return $s->max_svg_upload_bytes;
-        }
-
-        // Everything that is not a picture is a document as far as the ceiling
-        // is concerned. Asked this way round rather than by listing every type,
-        // because a list is what fell out of step when the allowlist grew: a
-        // spreadsheet added to one and not the other silently inherited the
-        // image limit, which is the smaller of the two.
-        return str_starts_with($mime, 'image/')
-            ? $s->max_image_upload_bytes
-            : $s->max_document_upload_bytes;
-    }
-
     /**
      * Whether this build can actually decode a raster well enough to re-encode it.
      *
@@ -178,7 +150,6 @@ class MediaIngestor
      *   5. Store on disk at a content-addressed path
      *   6. Persist a Media record
      *   7. Dispatch queued conversion jobs for raster images
-     *   8. Dispatch MediaCreated
      *
      * @throws MimeTypeNotAllowedException
      * @throws MediaIngestException
@@ -260,9 +231,7 @@ class MediaIngestor
             $this->dispatchConversions($media);
         }
 
-        // 8. Announce it. Emitted here, not by callers, so the API, the admin
-        // panel and the picker all reach delivery-cache and webhook listeners.
-        event(new MediaCreated($media, $this->actorId()));
+        event(new MediaCreated($media, $media->uploaded_by));
 
         return $media;
     }
@@ -274,7 +243,7 @@ class MediaIngestor
             throw new MediaIngestException("Cannot read file size for \"{$originalFilename}\".");
         }
 
-        $maxBytes = $this->maxSizeFor($mime);
+        $maxBytes = MediaSettings::get()->maxUploadBytesFor($mime);
         if ($fileSize > $maxBytes) {
             throw new MediaIngestException(
                 "File \"{$originalFilename}\" exceeds the ".number_format($maxBytes / 1_048_576, 0).' MB limit for '.$mime.'.'

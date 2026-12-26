@@ -8,7 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Config;
+use Magna\Auth\Concerns\HasScopedRateLimit;
 use Magna\Users\User;
 
 /**
@@ -34,6 +34,7 @@ use Magna\Users\User;
  */
 class ApiKey extends Model
 {
+    use HasScopedRateLimit;
     use HasUlids;
 
     protected $table = 'api_keys';
@@ -64,27 +65,6 @@ class ApiKey extends Model
     public function isExpired(): bool
     {
         return $this->expires_at !== null && $this->expires_at->isPast();
-    }
-
-    public function isDelivery(): bool
-    {
-        return $this->scope === 'delivery';
-    }
-
-    public function isManagement(): bool
-    {
-        return $this->scope === 'management';
-    }
-
-    public function effectiveRateLimit(): int
-    {
-        if ($this->rate_limit_per_minute !== null) {
-            return $this->rate_limit_per_minute;
-        }
-
-        return $this->isManagement()
-            ? Config::integer('magna.token_rate_limit.management', 120)
-            : Config::integer('magna.token_rate_limit.delivery', 1000);
     }
 
     /**
