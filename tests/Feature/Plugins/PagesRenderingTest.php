@@ -61,6 +61,13 @@ it('renders a published page at its slug with sanitized richtext', function (): 
     $author = pagesRenderingSetup();
     publishPage($author, 'About us', 'about-us');
 
+    // The trusted navigation snippet (top bar + prefetch) carries its own
+    // script and fixed positioning; this test is about what USER content
+    // can emit, so the snippet is switched off.
+    $nav = PagesSettings::get();
+    $nav->navigation_feedback = false;
+    app(SettingsRepository::class)->persist($nav);
+
     $response = $this->get('/about-us');
 
     $response->assertOk()
