@@ -19,20 +19,20 @@ use Tests\TestCase;
 uses(TestCase::class, RefreshDatabase::class);
 
 beforeEach(function (): void {
-    Cache::tags(['magna-settings'])->flush();
+    Cache::flush();
     Cache::forget('magna.backup.run.lock');
     Cache::forget('magna.backup.run.progress');
     Notification::fake();
 });
 
 afterEach(function (): void {
-    Storage::disk('public')->deleteDirectory((string) config('backup.backup.name'));
+    Storage::disk('magna_backups')->deleteDirectory((string) config('backup.backup.name'));
 });
 
 function notifiableSettings(array $overrides = []): BackupSettings
 {
     $settings = BackupSettings::get();
-    $settings->disk = 'public';
+    $settings->disk = 'server';
     $settings->include_database = false;
     $settings->include_files = false;
     $settings->include_config = true;

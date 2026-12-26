@@ -7,12 +7,19 @@ namespace Magna\Licensing;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
+use Magna\Frontend\RenderedOutputRefresher;
 use Magna\MagnaServiceProvider;
 use Magna\Marketplace\Marketplace;
 use Magna\Plugins\Manifest;
+use Magna\Plugins\PluginCacheInvalidator;
+use Magna\Plugins\PluginDiscovery;
 use Magna\Plugins\PluginManager;
-use Magna\Themes\ThemeManager;
+use Magna\Plugins\PluginPackageName;
+use Magna\Plugins\PluginRecord;
+use Magna\Support\DirectorySwap;
+use Magna\Themes\ThemeInstaller;
 use Magna\Themes\ThemeManifest;
+use Magna\Updater\InstalledVersionRecorder;
 use RuntimeException;
 use Symfony\Component\Filesystem\Filesystem;
 use Throwable;
@@ -42,11 +49,17 @@ class LicenseInstaller
 
     public function __construct(
         private readonly LicenseClient $client,
+        private readonly DownloadGrantClient $grants,
         private readonly LicenseStore $store,
+        private readonly LicenseReactivator $reactivator,
         private readonly PluginManager $plugins,
         private readonly PackageExtractor $extractor,
         private readonly Filesystem $files,
-        private readonly ThemeManager $themes,
+        private readonly PluginDiscovery $discovery,
+        private readonly ThemeInstaller $themeInstaller,
+        private readonly PluginCacheInvalidator $cacheInvalidator,
+        private readonly InstalledVersionRecorder $versions = new InstalledVersionRecorder,
+        private readonly RenderedOutputRefresher $rendered = new RenderedOutputRefresher,
     ) {}
 
     /**
@@ -156,10 +169,39 @@ class LicenseInstaller
             throw new RuntimeException('No licence for '.$productSlug.' is active on this site.');
         }
 
-        $grant = $this->client->downloadUrl($entry->token);
+        $grant = $this->grants->grant($entry->token);
+
+        // A dead token is the one refusal an operator cannot act on — the
+        // right response is a fresh activation from the connected account,
+        // and the site can do that itself. Without this, the operator was
+        // shown "Activation token invalid or revoked", left to rediscover
+        // the re-add-the-licence-key ritual, and the update stayed one
+        // support call away from working. One repair, one retry: a second
+        // refusal is telling the truth about something re-activating cannot
+        // fix, and the reactivator's own throttle stops the loop regardless.
+        if ($grant === null
+            && in_array($this->grants->lastErrorCode(), ['invalid_token', 'fingerprint_mismatch'], true)
+            && $this->reactivator->refresh($productSlug)
+        ) {
+            $reissued = $this->store->get($productSlug);
+
+            if ($reissued !== null && $reissued->token !== $entry->token) {
+                $grant = $this->grants->grant($reissued->token);
+            }
+        }
 
         if ($grant === null) {
-            throw new RuntimeException('The licence server did not authorise a download for '.$productSlug.'.');
+            // Carry the marketplace's own words. "Did not authorise a download"
+            // was the same sentence for a released seat, a package awaiting
+            // review, a lapsed entitlement, an outage and a signature that did
+            // not verify — five different fixes behind one message nobody could
+            // act on.
+            $reason = $this->grants->lastError();
+
+            throw new RuntimeException(
+                'The licence server did not authorise a download for '.$productSlug.
+                ($reason !== null ? ': '.$reason.'.' : '.')
+            );
         }
 
         return $this->installFromGrant($productSlug, $grant);
@@ -245,36 +287,82 @@ class LicenseInstaller
                 throw new RuntimeException("\"{$manifest->name}\" is not compatible with this version of Magna.");
             }
 
+            // The name is about to be joined onto the install root — validate
+            // before the join, exactly as PluginZipInstaller and PluginSource
+            // do. Containment must not rest on the slug-equality check alone.
+            PluginPackageName::assertValid($manifest->name);
+
             [$vendor, $package] = explode('/', $manifest->name, 2);
-            $targetDir = base_path("plugins-dev/{$vendor}/{$package}");
+            $targetDir = $this->pluginsDevRoot()."/{$vendor}/{$package}";
             $isUpdate = is_dir($targetDir);
 
             if ($isUpdate) {
-                // Keep the old copy until the new one is in place.
-                $backup = $targetDir.'.replacing-'.Str::random(8);
-                $this->files->rename($targetDir, $backup);
-
-                try {
-                    $this->files->rename($contentRoot, $targetDir);
-                } catch (Throwable $e) {
-                    $this->files->rename($backup, $targetDir);
-
-                    throw new RuntimeException('The update could not be written to disk; the previous version was restored.', 0, $e);
-                }
-
-                $this->files->remove($backup);
+                (new DirectorySwap($this->files))->swap($contentRoot, $targetDir);
             } else {
                 $this->files->mkdir(dirname($targetDir), 0755);
                 $this->files->rename($contentRoot, $targetDir);
             }
 
+            // The extracted views carry the package's build-time mtimes, older
+            // than anything compiled from the previous release; without this
+            // the site kept rendering that release. See RenderedOutputRefresher.
+            $this->rendered->filesReplaced($targetDir, $manifest->name);
+
+            // Recorded from the manifest just validated, rather than left to
+            // discovery to find. plugins-dev/ is not a tree discovery reads in
+            // production — discoverFromDev() returns nothing there, and even
+            // outside production it only reads directories wired in as Composer
+            // path repositories. So syncDiscovered() recorded nothing and the
+            // enable below answered "Plugin [x] was not found. Run `composer
+            // require x` first." for files it had itself written moments before.
+            //
+            // Disabled on write: enable() below is what turns it on, and it is
+            // the one place that runs migrations and registers permissions.
+            PluginRecord::query()->updateOrCreate(
+                ['name' => $manifest->name],
+                [
+                    'display_name' => $manifest->displayName,
+                    'version' => $manifest->version,
+                    'base_path' => $targetDir,
+                    'manifest' => $manifest->toArray(),
+                    'enabled' => $isUpdate,
+                    // These bytes were only downloadable because a licence
+                    // entitled this site to them, and that stays true after
+                    // the licence entry is forgotten — releasing the seat must
+                    // not silently turn a paid plugin into a free one. See
+                    // LicenseGate::stateOf().
+                    'requires_license' => true,
+                ],
+            );
+
+            // Discovery memoizes per request, and the page that submitted this
+            // install has already run a scan. Bust it so anything reading
+            // discovery later in this request sees the new directory too.
+            $this->discovery->reset();
+
             $this->plugins->syncDiscovered();
 
-            if (! $isUpdate) {
-                // A freshly installed licensed plugin is enabled right away —
-                // the admin explicitly asked for it from their own wallet,
-                // which is the deliberate action a bundled plugin lacks.
-                $this->plugins->enable($manifest->name);
+            // The Plugins page and the dashboard badge read the check-in row,
+            // which the install never touched — so a site that had just updated
+            // went on being told the same version was available, with an Update
+            // button that would fetch a version already on disk. Reads as a
+            // failed update, and for a paid plugin it reads as a licence problem.
+            $this->versions->record($manifest->name, $manifest->version);
+
+            // On an update as well as a first install. enable() is the one place
+            // that runs a plugin's migrations and registers its permissions, and
+            // skipping it on update meant an update was applied as files only:
+            // new code against an old schema, which surfaces on the next request
+            // as "no such table" for a migration that never ran. A first install
+            // is also switched on here, because the admin asked for it from their
+            // own wallet — the deliberate action a bundled plugin lacks — and the
+            // record above already carries enabled for an update.
+            $this->plugins->enable($manifest->name);
+
+            // An update replaced the files under an already-running plugin, so
+            // the whole runtime has to notice — not just the enable-time caches.
+            if ($isUpdate) {
+                $this->cacheInvalidator->afterFilesChanged();
             }
 
             return $isUpdate
@@ -283,6 +371,23 @@ class LicenseInstaller
         } finally {
             $this->files->remove($tmp);
         }
+    }
+
+    /**
+     * Where installed plugin packages are placed — plugins-dev/{vendor}/{package}
+     * under this root. The configured override exists for the test suite, which
+     * must never write into the repository's real plugins-dev/ tree (an
+     * interrupted test run once left a rename here half-done and gutted a
+     * working plugin checkout); production installs use the default. Same
+     * arrangement as ThemeManager::directory().
+     */
+    private function pluginsDevRoot(): string
+    {
+        $configured = config('magna.plugins.dev_path');
+
+        return is_string($configured) && $configured !== ''
+            ? $configured
+            : base_path('plugins-dev');
     }
 
     /**
@@ -296,40 +401,10 @@ class LicenseInstaller
      */
     private function placeTheme(string $productSlug, string $contentRoot): string
     {
-        $manifest = ThemeManifest::loadFromFile($contentRoot.'/'.ThemeManifest::FILENAME);
+        // Same rule as plugins: a licence for A must never install B — the
+        // expected name is what ThemeInstaller holds the manifest to.
+        $actor = auth()->id();
 
-        // Same rule as plugins: a licence for A must never install B.
-        if ($manifest->name !== $productSlug) {
-            throw new RuntimeException("The downloaded theme is \"{$manifest->name}\", not \"{$productSlug}\" — installation was aborted.");
-        }
-
-        if (! $manifest->isCompatibleWith(MagnaServiceProvider::VERSION)) {
-            throw new RuntimeException("\"{$manifest->displayName}\" is not compatible with this version of Magna.");
-        }
-
-        $targetDir = $this->themes->pathFor($manifest->name);
-        $isUpdate = is_dir($targetDir);
-
-        if ($isUpdate) {
-            $backup = $targetDir.'.replacing-'.Str::random(8);
-            $this->files->rename($targetDir, $backup);
-
-            try {
-                $this->files->rename($contentRoot, $targetDir);
-            } catch (Throwable $e) {
-                $this->files->rename($backup, $targetDir);
-
-                throw new RuntimeException('The update could not be written to disk; the previous version was restored.', 0, $e);
-            }
-
-            $this->files->remove($backup);
-        } else {
-            $this->files->mkdir(dirname($targetDir), 0755);
-            $this->files->rename($contentRoot, $targetDir);
-        }
-
-        return $isUpdate
-            ? $manifest->displayName.' updated to '.$manifest->version.'.'
-            : $manifest->displayName.' installed. Activate it from Themes.';
+        return $this->themeInstaller->place($contentRoot, $productSlug, $actor === null ? null : (string) $actor);
     }
 }

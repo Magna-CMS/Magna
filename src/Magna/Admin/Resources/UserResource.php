@@ -7,10 +7,12 @@ namespace Magna\Admin\Resources;
 use Filament\Actions\EditAction;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
+use Filament\Resources\Pages\PageRegistration;
 use Filament\Schemas\Schema;
 use Filament\Tables\Columns\BadgeColumn;
 use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
+use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Model;
 use Magna\Admin\Resources\User\EditUser;
@@ -100,7 +102,7 @@ class UserResource extends \Filament\Resources\Resource
                 ->options(
                     fn (): array => Role::query()
                         ->when(
-                            ! (auth()->user()?->isSuperAdmin() ?? false),
+                            ! (User::current()?->isSuperAdmin() ?? false),
                             fn ($query) => $query->where('is_super_admin', false),
                         )
                         ->orderBy('name')
@@ -108,7 +110,7 @@ class UserResource extends \Filament\Resources\Resource
                         ->all(),
                 )
                 ->helperText(
-                    fn (): ?string => (auth()->user()?->isSuperAdmin() ?? false)
+                    fn (): ?string => (User::current()?->isSuperAdmin() ?? false)
                         ? null
                         : 'Super admin roles are hidden — only a super admin can grant super admin access.',
                 )
@@ -127,6 +129,18 @@ class UserResource extends \Filament\Resources\Resource
                 TextColumn::make('email')
                     ->searchable()
                     ->sortable(),
+
+                // Every plugin that seeds roles (Roya, EMBHAS, anything third
+                // party) assigns them to core users, so without this the panel
+                // listed the accounts but said nothing about what any of them
+                // are — the roles existed on the Roles screen and were invisible
+                // on the people holding them.
+                TextColumn::make('roles.name')
+                    ->label('Roles')
+                    ->badge()
+                    ->separator(',')
+                    ->placeholder('No role')
+                    ->toggleable(),
 
                 BadgeColumn::make('status')
                     ->label('Status')
@@ -154,6 +168,23 @@ class UserResource extends \Filament\Resources\Resource
                     ->dateTime()
                     ->sortable(),
             ])
+            ->filters([
+                // "Show me every Roya super admin" / "every portal user" — the
+                // question an operator actually arrives with once a plugin has
+                // seeded its own roles into this table.
+                SelectFilter::make('roles')
+                    ->label('Role')
+                    ->relationship('roles', 'name')
+                    ->multiple()
+                    ->preload(),
+
+                SelectFilter::make('status')
+                    ->label('Status')
+                    ->options([
+                        UserStatus::Active->value => 'Active',
+                        UserStatus::Suspended->value => 'Suspended',
+                    ]),
+            ])
             ->actions([
                 EditAction::make()
                     ->visible(fn (): bool => auth()->user()?->can('users.manage') ?? false),
@@ -161,7 +192,7 @@ class UserResource extends \Filament\Resources\Resource
             ->defaultSort('created_at', 'desc');
     }
 
-    /** @return array<string, class-string> */
+    /** @return array<string, PageRegistration> */
     public static function getPages(): array
     {
         return [

@@ -38,10 +38,45 @@ return [
             'database' => env('DB_DATABASE', database_path('database.sqlite')),
             'prefix' => '',
             'foreign_key_constraints' => env('DB_FOREIGN_KEYS', true),
-            'busy_timeout' => null,
-            'journal_mode' => null,
-            'synchronous' => null,
-            'transaction_mode' => 'DEFERRED',
+
+            /*
+             * SQLite locks the whole database for a write, and a browser that
+             * fires several requests at once makes writers of all of them —
+             * the API rate limiter alone increments a counter on every call.
+             * With the defaults, the loser of that race fails immediately with
+             * "database is locked" and the request 500s.
+             *
+             * busy_timeout makes it wait and retry for five seconds instead of
+             * giving up, and WAL lets readers carry on while one writer works,
+             * which is what turns a burst of parallel requests from a race
+             * into a queue. NORMAL is the synchronous level WAL is designed
+             * for: a crash can cost the last transaction, never the file.
+             *
+             * All three are no-ops on MySQL, so a production install ignores
+             * them.
+             */
+            'busy_timeout' => env('DB_BUSY_TIMEOUT', 5000),
+            'journal_mode' => env('DB_JOURNAL_MODE', 'WAL'),
+            'synchronous' => env('DB_SYNCHRONOUS', 'NORMAL'),
+
+            /*
+             * IMMEDIATE, not the DEFERRED default, and this is the setting that
+             * actually fixes "database is locked".
+             *
+             * A deferred transaction starts as a reader and asks for the write
+             * lock only when it reaches its first UPDATE. If another writer
+             * holds it by then, SQLite cannot make it wait — backing off would
+             * mean releasing a read snapshot the transaction has already used —
+             * so it returns SQLITE_BUSY at once and busy_timeout is ignored.
+             * That is exactly the shape of the cache store's increment: SELECT
+             * the counter, then UPDATE it, inside one transaction, on every
+             * rate-limited request.
+             *
+             * IMMEDIATE takes the write lock at BEGIN, before any read has
+             * happened, so there is nothing to roll back and busy_timeout can
+             * do its job: the second writer waits its turn instead of failing.
+             */
+            'transaction_mode' => env('DB_TRANSACTION_MODE', 'IMMEDIATE'),
         ],
 
         'mysql' => [

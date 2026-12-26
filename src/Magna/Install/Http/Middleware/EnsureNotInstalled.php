@@ -20,6 +20,11 @@ class EnsureNotInstalled
     {
         abort_if(Installer::isInstalled(), 404);
 
+        // An explicit MAGNA_INSTALLED=false must not reopen the installer on a
+        // database that already has users. Only that override case touches
+        // the database; the normal pre-install path stays free of it.
+        abort_if(config('magna.installed_override') !== null && Installer::hasAccounts(), 404);
+
         return $next($request);
     }
 }

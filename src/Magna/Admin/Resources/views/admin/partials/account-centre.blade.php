@@ -108,106 +108,13 @@
                 </form>
             @endcan
 
-            @if (count($licenses) === 0)
-                <div class="rounded-xl border-2 border-dashed border-gray-200 p-8 text-center dark:border-white/10">
-                    <p class="text-sm text-gray-500 dark:text-gray-400">No licences on this account yet. Paid plugins you buy appear here automatically.</p>
-                </div>
-            @else
-                <div class="overflow-x-auto">
-                    <table class="w-full border-collapse text-left text-sm">
-                        <thead>
-                            <tr class="border-b border-gray-200 text-xs font-medium uppercase text-gray-500 dark:border-white/10 dark:text-gray-400">
-                                <th class="pb-3">Product</th>
-                                <th class="pb-3">Type</th>
-                                <th class="pb-3">License Key</th>
-                                <th class="pb-3">Status</th>
-                                <th class="pb-3 text-right">Action</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-gray-100 dark:divide-white/5">
-                            @foreach ($licenses as $license)
-                                @php
-                                    $status = $license['status'] ?? 'unknown';
-                                    $expiresAt = ($license['license_expires_at'] ?? null)
-                                        ? \Illuminate\Support\Carbon::parse($license['license_expires_at']) : null;
-                                    $daysLeft = $expiresAt?->isFuture() ? (int) ceil(now()->floatDiffInDays($expiresAt)) : null;
+            @include('magna::admin.partials.account-centre.licenses')
 
-                                    [$statusLabel, $statusClass] = match (true) {
-                                        $status === 'revoked' => ['Cancelled', 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300'],
-                                        $status === 'suspended' => ['Suspended', 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300'],
-                                        $status === 'expired' => ['Expired', 'bg-red-50 text-red-700 dark:bg-red-500/10 dark:text-red-300'],
-                                        $status === 'past_due' => ['Payment overdue', 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'],
-                                        $status === 'trial' => ['Trial'.($daysLeft !== null ? " · {$daysLeft}d left" : ''), 'bg-sky-50 text-sky-700 dark:bg-sky-500/10 dark:text-sky-300'],
-                                        $daysLeft !== null && $daysLeft <= 30 => ["Expiring in {$daysLeft} days", 'bg-amber-50 text-amber-700 dark:bg-amber-500/10 dark:text-amber-300'],
-                                        $expiresAt === null => ['Lifetime License', 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'],
-                                        default => ['Active until '.$expiresAt->format('d M Y'), 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300'],
-                                    };
-
-                                    $isTheme = ($license['licensable_type'] ?? 'plugin') === 'theme';
-                                    $activeHere = (bool) ($license['active_on_this_site'] ?? false);
-
-                                    // Renewing is offered once a term licence is
-                                    // inside its last month, and stays offered after
-                                    // it lapses — an expired licence is precisely the
-                                    // one someone came here to fix. Lifetime, revoked
-                                    // and suspended keys are never renewable.
-                                    $renewable = $expiresAt !== null
-                                        && ! in_array($status, ['revoked', 'suspended', 'trial'], true)
-                                        && ($daysLeft === null || $daysLeft <= 30);
-                                @endphp
-                                <tr>
-                                    <td class="py-4">
-                                        <div class="flex items-center gap-3">
-                                            <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-primary-50 text-primary-600 dark:bg-primary-500/10 dark:text-primary-400">
-                                                <x-filament::icon :icon="$isTheme ? 'heroicon-m-swatch' : 'heroicon-m-bolt'" class="h-4 w-4" />
-                                            </div>
-                                            <span class="font-semibold text-gray-900 dark:text-white">{{ $license['product_slug'] }}</span>
-                                        </div>
-                                    </td>
-                                    <td class="py-4 text-gray-600 dark:text-gray-400">{{ $isTheme ? 'Theme' : 'Plugin' }}</td>
-                                    <td class="py-4 font-mono text-xs text-gray-500 dark:text-gray-400">{{ $license['key'] }}</td>
-                                    <td class="py-4">
-                                        <span class="rounded-full px-2.5 py-0.5 text-xs font-medium {{ $statusClass }}">{{ $statusLabel }}</span>
-                                    </td>
-                                    <td class="py-4">
-                                        <div class="flex items-center justify-end gap-3">
-                                            @can('licensing.manage')
-                                            @if ($renewable)
-                                                <button
-                                                    type="button"
-                                                    wire:click="renew({{ (int) $license['id'] }})"
-                                                    wire:loading.attr="disabled"
-                                                    class="rounded-lg bg-primary-600 px-2.5 py-1 text-xs font-semibold text-white transition-colors hover:bg-primary-700 disabled:opacity-60"
-                                                >Renew</button>
-                                            @endif
-                                            @if ($activeHere)
-                                                <form method="POST" action="{{ route('licensing.update') }}">
-                                                    @csrf
-                                                    <input type="hidden" name="product_slug" value="{{ $license['product_slug'] }}">
-                                                    <button type="submit" class="text-xs font-semibold text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300">Update</button>
-                                                </form>
-                                                <form method="POST" action="{{ route('licensing.deactivate') }}"
-                                                      onsubmit="return confirm('Release this licence from this site? The seat becomes free for another domain.');">
-                                                    @csrf
-                                                    <input type="hidden" name="product_slug" value="{{ $license['product_slug'] }}">
-                                                    <button type="submit" class="text-xs font-semibold text-gray-500 transition-colors hover:text-rose-600 dark:text-gray-400 dark:hover:text-rose-400">Release</button>
-                                                </form>
-                                            @else
-                                                <form method="POST" action="{{ route('licensing.install') }}">
-                                                    @csrf
-                                                    <input type="hidden" name="license_id" value="{{ $license['id'] }}">
-                                                    <input type="hidden" name="product_slug" value="{{ $license['product_slug'] }}">
-                                                    <button type="submit" class="text-xs font-semibold text-primary-600 transition-colors hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300">Install here</button>
-                                                </form>
-                                            @endif
-                                            @endcan
-                                        </div>
-                                    </td>
-                                </tr>
-                            @endforeach
-                        </tbody>
-                    </table>
-                </div>
+            @if (is_string($panel['refund_terms'] ?? null) && ($panel['refund_terms'] ?? '') !== '')
+                <p class="mt-3 text-[11px] leading-snug text-gray-500 dark:text-gray-400">
+                    <span class="font-medium text-gray-600 dark:text-gray-300">Refund policy:</span>
+                    {{ $panel['refund_terms'] }}
+                </p>
             @endif
         </div>
 

@@ -5,11 +5,10 @@ declare(strict_types=1);
 namespace Magna\Delivery\Controllers;
 
 use Illuminate\Http\Request;
-use Illuminate\Support\Collection;
 use Magna\Content\ContentType;
 use Magna\Content\Field;
-use Magna\Content\FieldTypes\RelationField;
 use Magna\Content\SchemaRegistry;
+use Magna\Delivery\BlocksDocumentResolution;
 use Magna\Delivery\CursorPaginator;
 use Magna\Delivery\DeliveryQueryBuilder;
 use Magna\Delivery\EntryTransformer;
@@ -18,7 +17,6 @@ use Magna\Delivery\Exceptions\DeliveryException;
 use Magna\Delivery\RelationLoader;
 use Magna\Delivery\ResponseCacheService;
 use Magna\Delivery\SurrogateKeyCollector;
-use Magna\Media\Media;
 use Magna\Settings\ApiSettings;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -32,42 +30,24 @@ final class ContentListController extends DeliveryController
         private readonly RelationLoader $relationLoader,
         private readonly ETagService $etag,
         private readonly ResponseCacheService $responseCache,
+        private readonly BlocksDocumentResolution $blocksResolution,
     ) {}
 
     public function __invoke(Request $request, string $type): Response
     {
-        $outcome = $this->beginRequest($request, $type, $this->schema, $this->etag);
-        if ($outcome instanceof Response) {
-            return $outcome;
-        }
-        [$contentType, $keys, $cacheKey] = [$outcome->contentType, $outcome->keys, $outcome->cacheKey];
+        $context = $this->beginRequest($request, $type, $this->schema, $this->etag);
+        [$contentType, $keys, $cacheKey] = [$context->contentType, $context->keys, $context->cacheKey];
 
         $bodyCacheKey = $this->responseCache->cacheKey($request);
-        $cachedBody = $this->responseCache->get($bodyCacheKey, $contentType->handle);
-        if ($cachedBody !== null) {
-            return $this->cachedResponse($cachedBody, $keys);
-        }
 
-        // Stampede protection: if we can't win the rebuild lock, serve stale.
-        $wonLock = $this->responseCache->tryLock($bodyCacheKey);
-        if (! $wonLock) {
-            $stale = $this->responseCache->getStale($bodyCacheKey);
-            if ($stale !== null) {
-                return $this->cachedResponse($stale, $keys);
-            }
-            // No stale copy — fall through to a fresh DB query.
-        }
-
-        // try/finally guarantees the rebuild lock is released on every exit
-        // path below (early-return 400s, DeliveryException, serialization 500,
-        // and the success path) — not only after a successful put().
-        try {
-            return $this->buildFreshResponse($request, $contentType, $type, $keys, $cacheKey, $bodyCacheKey);
-        } finally {
-            if ($wonLock) {
-                $this->responseCache->releaseLock($bodyCacheKey);
-            }
-        }
+        return $this->rebuildWithStampedeProtection(
+            $request,
+            $this->responseCache,
+            $bodyCacheKey,
+            $contentType->handle,
+            $keys,
+            fn (): Response => $this->buildFreshResponse($request, $contentType, $type, $keys, $cacheKey, $bodyCacheKey),
+        );
     }
 
     /**
@@ -82,23 +62,8 @@ final class ContentListController extends DeliveryController
         string $cacheKey,
         string $bodyCacheKey,
     ): Response {
-        // Parse ?with= relation handles
-        $withParam = $request->string('with')->value();
-        /** @var list<string> $relationHandles */
-        $relationHandles = [];
-        if ($withParam !== '') {
-            foreach (array_map('trim', explode(',', $withParam)) as $handle) {
-                $field = $contentType->getField($handle);
-                if ($field === null || ! $field->type instanceof RelationField) {
-                    return response()->json(['message' => "Unknown relation field: '{$handle}'."], 400);
-                }
-                $relationHandles[] = $handle;
-            }
-        }
-
-        // Parse ?fields=
-        $fieldsParam = $request->string('fields')->value();
-        $fields = $fieldsParam !== '' ? array_map('trim', explode(',', $fieldsParam)) : null;
+        $relationHandles = $this->parseRelationHandles($request, $contentType);
+        $fields = $this->parseFieldSelection($request);
 
         // Parse ?sort=
         $sortParam = $request->string('sort')->value();
@@ -141,13 +106,7 @@ final class ContentListController extends DeliveryController
 
         $entries = $paginated->entries;
 
-        // Batch-load media (Q: 1 query if any media fields exist)
-        $mediaIds = $this->transformer->collectMediaIds($entries, $contentType);
-
-        /** @var Collection<array-key, Media> $mediaCache */
-        $mediaCache = $mediaIds !== []
-            ? Media::whereIn('id', $mediaIds)->get()->keyBy('id')
-            : collect();
+        $mediaCache = $this->loadMediaCache($entries, $contentType, $this->transformer);
 
         // Batch-load relations (Q: 1 pivot + 1 per distinct relation type)
         $relations = $relationHandles !== []
@@ -155,6 +114,10 @@ final class ContentListController extends DeliveryController
             : [];
 
         $data = $this->transformer->transformMany($entries, $contentType, $fields, $relations, $mediaCache, $keys);
+
+        if ($request->boolean('resolve')) {
+            $data = $this->blocksResolution->applyMany($data, $contentType);
+        }
 
         $body = [
             'data' => $data,
@@ -166,15 +129,12 @@ final class ContentListController extends DeliveryController
             'included' => (object) [],
         ];
 
-        $json = json_encode($body);
-        if ($json === false) {
-            return response()->json(['message' => 'Response serialization failed.'], 500);
-        }
+        $json = $this->encodeOrFail($body);
 
         $etagValue = '"'.hash('sha256', $json).'"';
         $this->etag->store($cacheKey, $etagValue, $type);
-        $this->responseCache->put($bodyCacheKey, $json, $contentType->handle);
+        $this->responseCache->put($bodyCacheKey, $json, $contentType->handle, $keys->headerValue());
 
-        return $this->deliveryResponse($json, $etagValue, $keys, 'MISS');
+        return $this->deliveryResponse($request, $json, $etagValue, $keys, 'MISS');
     }
 }

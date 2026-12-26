@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\Storage;
 use LogicException;
 use Magna\Backup\Exceptions\RestoreFailedException;
 use Magna\Settings\BackupSettings;
+use Magna\Support\ZipEntryGuard;
 use Symfony\Component\Process\Process;
 use ZipArchive;
 
@@ -113,12 +114,11 @@ class RestoreService
 
     /**
      * Defence in depth against zip-slip. A backup may be *imported* from an
-     * untrusted third party (Import accepts an externally-supplied archive), so
-     * reject any entry whose name could escape the extraction directory —
-     * traversal (`..`), an absolute path, or a null byte — before extractTo()
-     * touches disk. Mirrors the plugin installer's ZipSafeExtractor so the same
-     * class of operation is held to the same bar, rather than relying on the
-     * PHP/libzip version's own sanitisation.
+     * untrusted third party (Import accepts an externally-supplied archive),
+     * so reject any entry whose name could escape the extraction directory,
+     * and any symlink entry, before extractTo() touches disk. The checks
+     * themselves live in ZipEntryGuard, shared with PackageExtractor — the
+     * two copies had already drifted apart once.
      */
     private function guardAgainstUnsafePaths(ZipArchive $zip): void
     {
@@ -128,12 +128,7 @@ class RestoreService
                 throw RestoreFailedException::corruptArchive();
             }
 
-            if (
-                str_contains($name, '..')
-                || str_starts_with($name, '/')
-                || str_starts_with($name, '\\')
-                || str_contains($name, "\0")
-            ) {
+            if (ZipEntryGuard::unsafeName($name) || ZipEntryGuard::isSymlinkEntry($zip, $i)) {
                 throw RestoreFailedException::unsafeArchivePath($name);
             }
         }
@@ -270,6 +265,7 @@ class RestoreService
         $command = [
             'psql',
             '-h', $this->connectionConfigString($connection, 'host', '127.0.0.1'),
+            '-p', $this->connectionConfigString($connection, 'port', '5432'),
             '-U', $this->connectionConfigString($connection, 'username'),
             '-d', $this->connectionConfigString($connection, 'database'),
             '-f', $dumpFile,

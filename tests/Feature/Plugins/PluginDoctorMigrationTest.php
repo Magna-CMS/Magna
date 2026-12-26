@@ -11,12 +11,16 @@ uses(PluginTestCase::class);
 // by reading Laravel's migration repository (no guessing).
 
 it('warns about an unapplied plugin migration', function (): void {
-    skipWithoutDevPlugin('magna/docs');
-    $this->enablePlugin('magna/docs');
+    skipWithoutDevPlugin('magna-cms/docs');
+    $this->enablePlugin('magna-cms/docs');
 
     // Simulate drift: a migration file exists on disk but its repository row is
     // gone (as if a new migration was added after the plugin was enabled).
-    $removed = DB::table('migrations')->where('migration', 'like', '%docs%')->first();
+    // Target a migration the docs PLUGIN actually owns — not merely any row
+    // whose name contains "docs" (core carries a rename_docs_plugin_identity
+    // migration that would otherwise be picked, and doctor only inspects the
+    // plugin's own migration directory).
+    $removed = DB::table('migrations')->where('migration', 'like', '%create_docs_pages_table%')->first();
     expect($removed)->not->toBeNull();
     DB::table('migrations')->where('id', $removed->id)->delete();
 
@@ -26,8 +30,8 @@ it('warns about an unapplied plugin migration', function (): void {
 });
 
 it('reports a clean bill of health when everything is applied', function (): void {
-    skipWithoutDevPlugin('magna/docs');
-    $this->enablePlugin('magna/docs');
+    skipWithoutDevPlugin('magna-cms/docs');
+    $this->enablePlugin('magna-cms/docs');
 
     $this->artisan('magna:plugin:doctor')->assertSuccessful();
 });

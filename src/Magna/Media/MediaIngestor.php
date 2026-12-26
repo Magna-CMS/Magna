@@ -17,19 +17,65 @@ use Magna\Settings\MediaSettings;
 class MediaIngestor
 {
     /**
-     * Content-sniffed MIME types that are allowed through the upload pipeline.
-     * Never trust file extensions — only trust what finfo reports.
+     * THE allowlist: every content-sniffed MIME type the pipeline accepts,
+     * mapped to the canonical extension it is stored under. Never trust file
+     * extensions — only trust what finfo reports; the stored extension comes
+     * from this map, never from the upload. One map on purpose: this and a
+     * separate allowed-types list were hand-maintained in parallel (41
+     * entries each), where an entry added to one and not the other only
+     * surfaced as an undefined-key warning at store time.
      *
-     * @var list<string>
+     * What a working document library is asked to hold: rasters, SVG, PDF,
+     * audio/video, office and OpenDocument formats, text, archives. What is
+     * deliberately absent is anything a browser or a host can execute —
+     * .exe, .msi, .sh, .bat, PHP and JavaScript source, HTML. Those travel
+     * inside a zip, which is allowed, rather than being served back as
+     * themselves. Types outside IMAGE_MIMES are stored verbatim (metadata
+     * stripped when Imagick is present) and served as attachments via
+     * MediaTypePolicy.
      */
-    private const ALLOWED_MIMES = [
-        'image/jpeg',
-        'image/png',
-        'image/gif',
-        'image/webp',
-        'image/avif',
-        'image/svg+xml',
-        'application/pdf',
+    private const MIME_EXTENSIONS = [
+        'image/jpeg' => 'jpg',
+        'image/png' => 'png',
+        'image/gif' => 'gif',
+        'image/webp' => 'webp',
+        'image/avif' => 'avif',
+        'image/svg+xml' => 'svg',
+        'application/pdf' => 'pdf',
+        'video/mp4' => 'mp4',
+        'video/webm' => 'webm',
+        'video/ogg' => 'ogv',
+        'audio/mpeg' => 'mp3',
+        'audio/ogg' => 'oga',
+        'audio/wav' => 'wav',
+        'audio/webm' => 'weba',
+        'application/zip' => 'zip',
+        'application/msword' => 'doc',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => 'docx',
+        'application/vnd.ms-excel' => 'xls',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => 'xlsx',
+        'image/heic' => 'heic',
+        'image/heif' => 'heif',
+        'image/tiff' => 'tif',
+        'image/bmp' => 'bmp',
+        'application/vnd.openxmlformats-officedocument.presentationml.presentation' => 'pptx',
+        'application/vnd.ms-powerpoint' => 'ppt',
+        'application/vnd.oasis.opendocument.text' => 'odt',
+        'application/vnd.oasis.opendocument.spreadsheet' => 'ods',
+        'application/vnd.oasis.opendocument.presentation' => 'odp',
+        'application/rtf' => 'rtf',
+        'text/csv' => 'csv',
+        'text/plain' => 'txt',
+        'application/x-7z-compressed' => '7z',
+        'application/vnd.rar' => 'rar',
+        'application/gzip' => 'gz',
+        'application/x-tar' => 'tar',
+        'video/quicktime' => 'mov',
+        'video/x-msvideo' => 'avi',
+        'video/x-matroska' => 'mkv',
+        'audio/mp4' => 'm4a',
+        'audio/flac' => 'flac',
+        'audio/aac' => 'aac',
     ];
 
     /**
@@ -51,23 +97,65 @@ class MediaIngestor
     {
         $s = MediaSettings::get();
 
-        return match ($mime) {
-            'image/svg+xml' => $s->max_svg_upload_bytes,
-            'application/pdf' => $s->max_document_upload_bytes,
-            default => $s->max_image_upload_bytes,
-        };
+        // Video and audio reuse the document size cap (raise
+        // MediaSettings::max_document_upload_bytes if larger files are needed).
+        if (str_starts_with($mime, 'video/') || str_starts_with($mime, 'audio/')) {
+            return $s->max_document_upload_bytes;
+        }
+
+        if ($mime === 'image/svg+xml') {
+            return $s->max_svg_upload_bytes;
+        }
+
+        // Everything that is not a picture is a document as far as the ceiling
+        // is concerned. Asked this way round rather than by listing every type,
+        // because a list is what fell out of step when the allowlist grew: a
+        // spreadsheet added to one and not the other silently inherited the
+        // image limit, which is the smaller of the two.
+        return str_starts_with($mime, 'image/')
+            ? $s->max_image_upload_bytes
+            : $s->max_document_upload_bytes;
     }
 
-    /** Canonical extensions, keyed by MIME type. */
-    private const MIME_EXTENSIONS = [
-        'image/jpeg' => 'jpg',
-        'image/png' => 'png',
-        'image/gif' => 'gif',
-        'image/webp' => 'webp',
-        'image/avif' => 'avif',
-        'image/svg+xml' => 'svg',
-        'application/pdf' => 'pdf',
-    ];
+    /**
+     * Whether this build can actually decode a raster well enough to re-encode it.
+     *
+     * The re-encode is a security step, not a convenience — it is what strips
+     * EXIF and any payload smuggled into the file. It can only happen where the
+     * image driver understands the format, and a stock GD build routinely does
+     * not understand AVIF. Re-encoding was attempted regardless, so an AVIF
+     * upload failed on a server whose allowlist said it was welcome.
+     *
+     * A format this build cannot open is REFUSED, with a message naming the
+     * missing driver support. It used to be stored verbatim on the theory the
+     * serve path forces a download — but the browser-decodable formats this
+     * method covers are exactly the ones MediaTypePolicy serves inline, so a
+     * verbatim copy would render in our origin with whatever payload the
+     * re-encode exists to strip.
+     *
+     * Protected so a test can simulate a build without the decoder — gd_info()
+     * is a global that cannot be faked from a test.
+     */
+    protected function canDecodeImage(string $mime): bool
+    {
+        if (! function_exists('gd_info')) {
+            return false;
+        }
+
+        /** @var array<string, mixed> $gd */
+        $gd = gd_info();
+
+        $key = match ($mime) {
+            'image/jpeg' => 'JPEG Support',
+            'image/png' => 'PNG Support',
+            'image/gif' => 'GIF Read Support',
+            'image/webp' => 'WebP Support',
+            'image/avif' => 'AVIF Support',
+            default => null,
+        };
+
+        return $key !== null && ($gd[$key] ?? false) === true;
+    }
 
     public function __construct(
         private readonly ConversionPresetRegistry $presets,
@@ -102,7 +190,7 @@ class MediaIngestor
         $mime = $this->sniffMimeType($sourcePath);
 
         // 2. Allowlist
-        if (! in_array($mime, self::ALLOWED_MIMES, true)) {
+        if (! array_key_exists($mime, self::MIME_EXTENSIONS)) {
             throw new MimeTypeNotAllowedException($mime, $originalFilename);
         }
 
@@ -111,10 +199,32 @@ class MediaIngestor
 
         $disk ??= $this->defaultDisk;
 
+        // 3b. Pixel-footprint guard for EVERY raster, not just the re-encoded
+        // ones — a verbatim-stored TIFF can declare a pixel flood too, and
+        // getimagesize() only reads the header (formats it cannot parse are
+        // skipped, not refused; they are never decoded server-side).
+        if (str_starts_with($mime, 'image/') && $mime !== 'image/svg+xml') {
+            $this->guardPixelFootprint($sourcePath);
+        }
+
         // 4. Process
+        $reEncodes = in_array($mime, self::IMAGE_MIMES, true);
+
+        // A browser-decodable raster this build cannot re-encode is refused,
+        // not stored verbatim: these are the formats served inline, and the
+        // re-encode is what strips whatever a crafted file smuggles in.
+        if ($reEncodes && ! $this->canDecodeImage($mime)) {
+            throw new MediaIngestException(
+                "This server's image driver cannot decode {$mime}, so the upload cannot be "
+                .'re-encoded for safe inline display. Install GD or Imagick support for this '
+                .'format, or convert the image before uploading.'
+            );
+        }
+
         [$content, $width, $height] = match (true) {
-            in_array($mime, self::IMAGE_MIMES, true) => $this->processImage($sourcePath, $mime),
+            $reEncodes => $this->processImage($sourcePath, $mime),
             $mime === 'image/svg+xml' => $this->processSvg($sourcePath),
+            str_starts_with($mime, 'image/') => $this->readRawImage($sourcePath),
             default => $this->readRaw($sourcePath),
         };
 
@@ -138,8 +248,10 @@ class MediaIngestor
             title: $title,
         );
 
-        // 7. Dispatch conversions for raster images (SVG/PDF do not get presets)
-        if (in_array($mime, self::IMAGE_MIMES, true)) {
+        // 7. Dispatch conversions for raster images (SVG/PDF do not get presets).
+        // Only for the ones actually decoded above: a preset job on a format the
+        // driver cannot open is a queued failure per upload, forever.
+        if ($reEncodes) {
             $this->dispatchConversions($media);
         }
 
@@ -230,6 +342,20 @@ class MediaIngestor
      */
     private const MAX_IMAGE_PIXELS = 40_000_000; // e.g. ~8000x5000
 
+    /** Dimension guard BEFORE any decode — see MAX_IMAGE_PIXELS above. */
+    private function guardPixelFootprint(string $sourcePath): void
+    {
+        $dimensions = @getimagesize($sourcePath);
+
+        if (is_array($dimensions) && $dimensions[0] > 0 && $dimensions[1] > 0
+            && $dimensions[0] * $dimensions[1] > self::MAX_IMAGE_PIXELS
+        ) {
+            throw new MediaIngestException(
+                "Image dimensions ({$dimensions[0]}x{$dimensions[1]}) exceed the ".number_format(self::MAX_IMAGE_PIXELS).'-pixel limit.',
+            );
+        }
+    }
+
     /**
      * Re-encode a raster image to strip EXIF, embedded scripts, and ICC payloads.
      * Creating a brand-new image from raw pixel data guarantees no metadata survives.
@@ -238,16 +364,6 @@ class MediaIngestor
      */
     private function processImage(string $sourcePath, string $mime): array
     {
-        // Dimension guard BEFORE decode — see MAX_IMAGE_PIXELS docblock.
-        $dimensions = @getimagesize($sourcePath);
-        if (is_array($dimensions) && $dimensions[0] > 0 && $dimensions[1] > 0
-            && $dimensions[0] * $dimensions[1] > self::MAX_IMAGE_PIXELS
-        ) {
-            throw new MediaIngestException(
-                "Image dimensions ({$dimensions[0]}x{$dimensions[1]}) exceed the ".number_format(self::MAX_IMAGE_PIXELS).'-pixel limit.',
-            );
-        }
-
         $manager = new ImageManager(new Driver);
 
         try {
@@ -327,5 +443,48 @@ class MediaIngestor
         }
 
         return [$content, null, null];
+    }
+
+    /**
+     * A raster stored verbatim (HEIC, TIFF, BMP — formats GD cannot
+     * re-encode) never goes through the metadata-stripping re-encode, and a
+     * phone photo's EXIF carries GPS coordinates this CMS then republishes.
+     * When a stripper is available the metadata is removed in place; when it
+     * is not, the bytes are kept as-is — they are only ever served as an
+     * attachment (MediaTypePolicy), so this is a privacy improvement layered
+     * on an already-safe serve path, not a gate.
+     *
+     * @return array{0: string, 1: null, 2: null}
+     */
+    private function readRawImage(string $sourcePath): array
+    {
+        [$content, $width, $height] = $this->readRaw($sourcePath);
+
+        return [$this->stripMetadata($content) ?? $content, $width, $height];
+    }
+
+    /**
+     * Strip embedded metadata from an image container without re-encoding
+     * its pixels. Returns null when no stripper is available or the format
+     * cannot be parsed — the caller keeps the original bytes. Protected so a
+     * test can pin both outcomes without an Imagick build on the runner.
+     */
+    protected function stripMetadata(string $content): ?string
+    {
+        if (! class_exists(\Imagick::class)) {
+            return null;
+        }
+
+        try {
+            $image = new \Imagick;
+            $image->readImageBlob($content);
+            $image->stripImage();
+            $stripped = $image->getImagesBlob();
+            $image->clear();
+
+            return $stripped;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

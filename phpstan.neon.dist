@@ -4,30 +4,44 @@ includes:
 parameters:
     level: 9
 
+    # Inside the checkout, not the system temp directory. Two checkouts of this
+    # repository analysing at once — a session working in a git worktree while a
+    # release builds in another — shared %TEMP%/phpstan and tore each other's
+    # cache entries out mid-run:
+    #
+    #   RecursiveDirectoryIterator(...Temp/phpstan/cache/PHPStan/7a/a9):
+    #   The system cannot find the file specified
+    #
+    # which aborts the analysis and reads like a broken install. Relative, so it
+    # resolves against THIS config file and every checkout gets its own; `build/`
+    # is gitignored.
+    tmpDir: build/phpstan
+
     paths:
         - app
         - src
         - database
 
-    # Filament 5 resource and page classes are Livewire components with extensive
-    # magic property access, dynamic closures, and fluent component builders that
-    # PHPStan cannot fully type at level 9. The property.nativeType / property.static
-    # errors they produce are marked ignorable:false by PHPStan, so they must be
-    # excluded by path rather than via ignoreErrors. Everything else stays at level 9.
+    # Larastan forbids env() outside the config directories. Core's own
+    # config defaults live in src/Magna/Config/defaults — inside the one path
+    # every core updater has ever overlaid, so they reach a site on any hop —
+    # and are config in every sense but their address. A non-empty list
+    # REPLACES Larastan's default of config_path(), so `config` is named too.
+    configDirectories:
+        - config
+        - src/Magna/Config/defaults
+
+    # ArchitectureTest holds this list shrink-only — entries can be removed,
+    # never added. The whole src/Magna/Admin tree (once a blanket exclusion)
+    # analyses at level 9 as of W4-1.
     excludePaths:
-        - src/Magna/Admin
         # Reusable trait offered to plugin authors (documented in
-        # plugin-development-guide.md). Its only consumers are Filament pages
-        # (excluded above) and installed plugins (outside PHPStan's paths), so it
-        # structurally reads as "unused" here even though it is part of the public
-        # extension API — the same modelling limitation as the Filament exclusion.
+        # plugin-development-guide.md). Its only consumers are installed
+        # plugins, outside PHPStan's paths, so it structurally reads as
+        # "unused" here even though it is part of the public extension API.
         - src/Magna/Media/Concerns/IngestsMedia.php
-        # Checkout trait whose only consumers are the Filament pages excluded
-        # above (Plugins, Themes, Magna Account), so it likewise reads as
-        # structurally unused here.
-        - src/Magna/Licensing/Concerns/ChecksOutWithRazorpay.php
         # Livewire component with deeply nested dynamic `public array $sections`
         # that Livewire hydrates and mutates at runtime. PHPStan cannot narrow the
-        # nested mixed types through reference-based mutations and array_splice calls
-        # — the same structural limitation as the Filament Livewire page exclusion above.
+        # nested mixed types through reference-based mutations and array_splice
+        # calls.
         - src/Magna/Blocks/Livewire

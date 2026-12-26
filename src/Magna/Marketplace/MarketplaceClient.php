@@ -50,6 +50,9 @@ class MarketplaceClient
     /** Cache key for the theme catalog — kept apart from the plugin one. */
     private const THEME_CACHE_KEY = Marketplace::CACHE_KEY.'.themes';
 
+    /** Bumped by clearCache() to retire every cached listing details entry at once. */
+    private const DETAILS_GENERATION_KEY = Marketplace::CACHE_KEY.'.details.generation';
+
     /**
      * All marketplace THEMES compatible with the running core version.
      *
@@ -100,6 +103,39 @@ class MarketplaceClient
     }
 
     /**
+     * The full listing a details view shows — description, screenshots,
+     * reviews, star spread, links — for a plugin or theme, or null when the
+     * marketplace does not know it or cannot be reached.
+     *
+     * Cached briefly per package: opening the same details twice while
+     * browsing should not cost a round trip each time, and a review posted
+     * minutes ago is allowed to appear on the next visit. "Check for updates"
+     * drops these too (see clearCache), so a listing edited on the marketplace
+     * shows as soon as an operator asks for it.
+     */
+    public function details(string $package): ?ListingDetails
+    {
+        if (preg_match('#^[a-z0-9]([a-z0-9_-]*[a-z0-9])?/[a-z0-9]([a-z0-9_-]*[a-z0-9])?$#', $package) !== 1) {
+            return null;
+        }
+
+        $key = Marketplace::CACHE_KEY.'.details.'.$this->detailsGeneration().'.'.$package;
+        $raw = Cache::get($key);
+
+        if (! is_array($raw)) {
+            $raw = $this->fetch('/plugins/'.$package);
+
+            if (! is_array($raw)) {
+                return null;
+            }
+
+            Cache::put($key, $raw, 600);
+        }
+
+        return ListingDetails::fromArray($raw);
+    }
+
+    /**
      * Available published version strings for a package (as ordered by the API).
      *
      * @return list<string>
@@ -122,11 +158,23 @@ class MarketplaceClient
         return $versions;
     }
 
-    /** Drop the cached catalog (e.g. after installing a plugin). */
+    /** Drop the cached catalog and listing details (e.g. after installing a plugin). */
     public function clearCache(): void
     {
         Cache::forget(Marketplace::CACHE_KEY);
         Cache::forget(self::THEME_CACHE_KEY);
+
+        // Details are cached one key per package, and no cache store can list
+        // its keys, so they are retired as a set: moving to a new generation
+        // leaves the old entries unread until their ten minutes run out.
+        Cache::forever(self::DETAILS_GENERATION_KEY, $this->detailsGeneration() + 1);
+    }
+
+    private function detailsGeneration(): int
+    {
+        $generation = Cache::get(self::DETAILS_GENERATION_KEY);
+
+        return is_int($generation) ? $generation : 0;
     }
 
     /**
@@ -225,21 +273,9 @@ class MarketplaceClient
      */
     private function fetch(string $path, array $query = []): ?array
     {
-        try {
-            $response = Http::timeout(Marketplace::REQUEST_TIMEOUT)
-                ->acceptJson()
-                ->get(Marketplace::API_BASE.$path, ['magna' => MagnaServiceProvider::VERSION] + $query);
-
-            if (! $response->successful()) {
-                return null;
-            }
-
-            $json = $response->json();
-
-            return is_array($json) ? $json : null;
-        } catch (\Throwable) {
-            return null;
-        }
+        return MarketplaceHttp::jsonOrNull(fn () => Http::timeout(Marketplace::REQUEST_TIMEOUT)
+            ->acceptJson()
+            ->get(Marketplace::API_BASE.$path, ['magna' => MagnaServiceProvider::VERSION] + $query));
     }
 
     /**

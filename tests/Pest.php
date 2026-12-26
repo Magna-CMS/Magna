@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Magna\Plugins\PluginRecord;
 use Tests\TestCase;
 
 // Feature/Install is exempt from RefreshDatabase on purpose: the installer
@@ -26,6 +27,36 @@ pest()->extend(TestCase::class)->use(RefreshDatabase::class)->in(
 // They declare uses() explicitly at the top of each file instead.
 
 /**
+ * The declared manifest of a first-party dev plugin, located by its package
+ * NAME rather than by a path built from it — or null when no plugin in the
+ * checkout declares that name.
+ *
+ * A plugin's package name and its directory are independent: half of the
+ * first-party ones already differ (magna-cms/docs lives in plugins-dev/magna/
+ * docs, and so do blog, marketplace, message-lite and pages). Guessing the
+ * path from the name misses them, and the miss is SILENT — a helper keyed on
+ * the guess skips (or reads nothing) and reports a green run that exercised
+ * nothing. Eight Magna Docs tests had been skipping that way before this was
+ * noticed. The manifest is the authority on a plugin's identity — the same
+ * field PluginDiscovery keys on — so ask it.
+ *
+ * @return array<string, mixed>|null
+ */
+function devPluginManifest(string $package): ?array
+{
+    foreach (glob(base_path('plugins-dev/*/*/magna.json')) ?: [] as $manifestPath) {
+        $manifest = json_decode((string) file_get_contents($manifestPath), true);
+
+        if (is_array($manifest) && ($manifest['name'] ?? null) === $package) {
+            /** @var array<string, mixed> $manifest */
+            return $manifest;
+        }
+    }
+
+    return null;
+}
+
+/**
  * Skip a test that exercises a first-party plugin against the real plugin.
  *
  * Plugins live in their own repositories and are wired into a development
@@ -36,7 +67,41 @@ pest()->extend(TestCase::class)->use(RefreshDatabase::class)->in(
  */
 function skipWithoutDevPlugin(string $package): void
 {
-    if (! is_dir(base_path('plugins-dev/'.$package))) {
+    if (devPluginManifest($package) === null) {
         test()->markTestSkipped("The {$package} plugin is not part of this checkout.");
     }
+}
+
+/**
+ * The version a first-party plugin currently declares.
+ *
+ * Never hardcode a plugin's version in a core test. Plugins version
+ * independently in their own repositories, so a pinned literal turns every
+ * routine plugin release into a red core suite — which is exactly how
+ * PluginInstallerTest started failing when Magna Docs went 1.0.0 -> 1.1.0.
+ * Call this after skipWithoutDevPlugin() for the same package.
+ */
+function devPluginVersion(string $package): string
+{
+    $version = devPluginManifest($package)['version'] ?? null;
+
+    return is_string($version) ? $version : '0.0.0';
+}
+
+/**
+ * Record Magna Pages as installed and enabled — no files, no boot.
+ *
+ * The Themes page is a gate until Magna Pages is enabled (RequiresMagnaPages
+ * reads the plugins table). Tests about the theme list itself stand on this;
+ * a test that needs the plugin's code uses skipWithoutDevPlugin() + enable().
+ */
+function recordMagnaPagesEnabled(bool $enabled = true): void
+{
+    PluginRecord::query()->updateOrCreate(['name' => 'magna-cms/pages'], [
+        'display_name' => 'Magna Pages',
+        'version' => '1.0.0',
+        'enabled' => $enabled,
+        'base_path' => sys_get_temp_dir().'/magna-pages-record',
+        'manifest' => ['name' => 'magna-cms/pages'],
+    ]);
 }

@@ -1,158 +1,38 @@
 <?php
 
-return [
+declare(strict_types=1);
 
-    /*
-    |--------------------------------------------------------------------------
-    | Installation
-    |--------------------------------------------------------------------------
-    |
-    | The web installer runs until the lock file exists, then its routes
-    | return 404 forever. `installed_override` short-circuits the check —
-    | used by the test suite (MAGNA_INSTALLED=true) so application tests
-    | run as an installed site.
-    |
-    */
+/*
+|--------------------------------------------------------------------------
+| Magna
+|--------------------------------------------------------------------------
+|
+| Yours to edit. Replace this line with an array and it becomes the file that
+| decides - core fills in only the keys you leave out, so you keep everything
+| you set and still receive settings added by later releases.
+|
+| As shipped it hands straight to core's own copy, which travels with the code
+| in `src/Magna/Config/defaults` (reached through `config/defaults`), which a
+| core update DOES replace - unlike this file, which is yours and is left
+| alone. A key defined only here would never reach a site that updated rather
+| than installed fresh. It happened twice, to two security controls, before
+| this file was reduced to one line.
+|
+| To decline a default, set the key to `null` rather than deleting it. A
+| deleted key is indistinguishable from one this file predates, and core will
+| fill it back in; an explicit null is left alone forever.
+|
+| See Magna\Support\ConfigDefaults.
+*/
 
-    'installed_override' => env('MAGNA_INSTALLED'),
-
-    'install' => [
-        'lock_path' => storage_path('app/magna-installed.json'),
-        'env_path' => base_path('.env'),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | User Registration
-    |--------------------------------------------------------------------------
-    | Disabled by default per security-spec §1. Enable only when self-service
-    | sign-up is intentional. Migrates to the typed Settings system at Stage 3.
-    */
-    'registration_enabled' => env('MAGNA_REGISTRATION_ENABLED', false),
-
-    /*
-    |--------------------------------------------------------------------------
-    | API Token Expiry (days)
-    |--------------------------------------------------------------------------
-    */
-    'token_expiry' => [
-        'delivery' => (int) env('MAGNA_TOKEN_EXPIRY_DELIVERY', 365),
-        'management' => (int) env('MAGNA_TOKEN_EXPIRY_MANAGEMENT', 30),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Per-Token Default Rate Limits (requests per minute)
-    |--------------------------------------------------------------------------
-    */
-    'token_rate_limit' => [
-        'delivery' => (int) env('MAGNA_TOKEN_RATE_LIMIT_DELIVERY', 1000),
-        'management' => (int) env('MAGNA_TOKEN_RATE_LIMIT_MANAGEMENT', 120),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Two-Factor Authentication
-    |--------------------------------------------------------------------------
-    | window: how many 30-second steps either side of "now" are accepted. Each
-    |   extra step multiplies the codes valid at any instant — and so the odds
-    |   for an online brute-force. Raise only if users report clock-drift
-    |   failures.
-    */
-    'two_factor' => [
-        'issuer' => env('APP_NAME', 'Magna CMS'),
-        'recovery_codes' => (int) env('MAGNA_2FA_RECOVERY_CODES', 8),
-        'window' => (int) env('MAGNA_2FA_WINDOW', 1),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Password Policy
-    |--------------------------------------------------------------------------
-    | Applied by Magna\Auth\PasswordRules to registration and password reset
-    | alike, so the two can never drift apart.
-    |
-    | check_compromised queries the Have I Been Pwned range API with a 5-char
-    | hash prefix (the password itself never leaves the server). Turn it off on
-    | installs with no outbound network access, where it only adds a timeout.
-    */
-    'password' => [
-        'min_length' => (int) env('MAGNA_PASSWORD_MIN_LENGTH', 12),
-        'require_symbols' => (bool) env('MAGNA_PASSWORD_REQUIRE_SYMBOLS', false),
-        'check_compromised' => (bool) env('MAGNA_PASSWORD_CHECK_COMPROMISED', true),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Login Brute-Force Protection
-    |--------------------------------------------------------------------------
-    | max_attempts: consecutive failures before lockout engages.
-    | base_lockout_seconds: first lockout duration; doubles per window
-    |   (exponential backoff), capped at max_lockout_seconds.
-    */
-    'login' => [
-        'max_attempts' => (int) env('MAGNA_LOGIN_MAX_ATTEMPTS', 5),
-        'base_lockout_seconds' => (int) env('MAGNA_LOGIN_BASE_LOCKOUT_SECONDS', 30),
-        'max_lockout_seconds' => (int) env('MAGNA_LOGIN_MAX_LOCKOUT_SECONDS', 900),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Licensing
-    |--------------------------------------------------------------------------
-    | public_key: Ed25519 public key (base64) that every licence response is
-    |   verified against. The key in force is normally the constant baked into
-    |   Magna\Marketplace\Marketplace — a site operator who could point this at
-    |   their own key could mint "valid" licence responses locally, so the env
-    |   override is honoured ONLY outside production, where it exists for the
-    |   test suite and for a pre-release marketplace running its own keypair.
-    |
-    | require_signed_checksum: refuse a core update whose sha256 arrives without
-    |   a valid Ed25519 signature. The checksum alone only defeats an attacker
-    |   who can swap the archive but not the /updates response; the signature
-    |   also defeats one who can forge both. Enable once Update Manager
-    |   publishes `zip_sha256_signature` for every release.
-    */
-    'licensing' => [
-        'public_key' => env('APP_ENV') === 'production' ? '' : env('MAGNA_LICENSE_PUBLIC_KEY', ''),
-    ],
-
-    'account_centre' => [
-        // Refuse an account-exchange response that is not Ed25519-signed.
-        // Enable once Update Manager wraps /account/exchange in a signed
-        // envelope; an invalid signature is refused either way.
-        'require_signed_exchange' => (bool) env('MAGNA_ACCOUNT_REQUIRE_SIGNED_EXCHANGE', false),
-    ],
-
-    'updater' => [
-        'require_signed_checksum' => (bool) env('MAGNA_UPDATER_REQUIRE_SIGNED_CHECKSUM', false),
-    ],
-
-    /*
-    |--------------------------------------------------------------------------
-    | Edge Cache
-    |--------------------------------------------------------------------------
-    | driver: null (default) | cloudflare | fastly | varnish
-    |
-    | 'null'       — no-op; safe for local dev and environments without a CDN.
-    | 'cloudflare' — requires CLOUDFLARE_ZONE_ID + CLOUDFLARE_API_TOKEN.
-    | 'fastly'     — requires FASTLY_SERVICE_ID + FASTLY_API_TOKEN.
-    | 'varnish'    — requires VARNISH_HOST (+ optional VARNISH_SECRET).
-    */
-    'edge_cache' => [
-        'driver' => env('MAGNA_EDGE_CACHE_DRIVER', 'null'),
-        'cloudflare' => [
-            'zone_id' => env('CLOUDFLARE_ZONE_ID', ''),
-            'api_token' => env('CLOUDFLARE_API_TOKEN', ''),
-        ],
-        'fastly' => [
-            'service_id' => env('FASTLY_SERVICE_ID', ''),
-            'api_token' => env('FASTLY_API_TOKEN', ''),
-        ],
-        'varnish' => [
-            'host' => env('VARNISH_HOST', ''),
-            'secret' => env('VARNISH_SECRET', ''),
-        ],
-    ],
-
-];
+/*
+ * Guarded rather than a bare require. A core file that has gone missing -
+ * a half-finished upload, an extraction that stopped - is a broken install
+ * either way, but a fatal here happens inside the config bootstrapper,
+ * before the error handler exists: the operator gets a blank page and no
+ * panel to fix it from. Empty leaves every magna.* key null, which is bad
+ * and visible, and the site still boots to say so.
+ */
+return is_file(__DIR__.'/defaults/magna.php')
+    ? require __DIR__.'/defaults/magna.php'
+    : [];

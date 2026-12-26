@@ -318,3 +318,52 @@ it('still allows logging out while enrollment is pending', function (): void {
 
     $this->assertGuest();
 });
+
+// ── Security audit 2026-12: setup routes throttled, re-enrol needs the password ──
+
+it('throttles the 2FA confirm route', function (): void {
+    $user = User::factory()->create(['two_factor_secret' => app(TwoFactorService::class)->generateSecret()]);
+
+    $statuses = [];
+    for ($i = 0; $i < 12; $i++) {
+        $statuses[] = $this->actingAs($user)
+            ->postJson(route('auth.two-factor.confirm'), ['code' => '000000'])
+            ->getStatusCode();
+    }
+
+    expect($statuses)->toContain(429)->and($statuses[0])->toBe(422);
+});
+
+it('puts a throttle on every 2FA setup and challenge route', function (): void {
+    foreach ([
+        'auth.two-factor.enrol', 'auth.two-factor.confirm', 'auth.two-factor.disable',
+        'auth.two-factor.recovery-codes', 'auth.two-factor.recovery-codes.regenerate',
+        'auth.two-factor.setup', 'auth.two-factor.setup.store', 'auth.two-factor.challenge',
+    ] as $name) {
+        $middleware = app('router')->getRoutes()->getByName($name)?->gatherMiddleware() ?? [];
+
+        expect(collect($middleware)->contains(fn ($m): bool => is_string($m) && str_starts_with($m, 'throttle:')))
+            ->toBeTrue("route {$name} has no throttle");
+    }
+});
+
+it('refuses to re-enrol a confirmed account without the current password', function (): void {
+    $secret = app(TwoFactorService::class)->generateSecret();
+    $user = User::factory()->create([
+        'password' => Hash::make('secret'),
+        'two_factor_secret' => $secret,
+        'two_factor_confirmed_at' => now(),
+    ]);
+
+    $this->actingAs($user)->postJson(route('auth.two-factor.enrol'))->assertStatus(422);
+    $this->actingAs($user)->postJson(route('auth.two-factor.enrol'), ['password' => 'wrong'])->assertStatus(422);
+
+    expect($user->fresh()?->two_factor_secret)->toBe($secret)
+        ->and($user->fresh()?->two_factor_confirmed_at)->not->toBeNull();
+
+    $this->actingAs($user)->postJson(route('auth.two-factor.enrol'), ['password' => 'secret'])
+        ->assertOk()->assertJsonStructure(['secret', 'qr_code']);
+
+    expect($user->fresh()?->two_factor_secret)->not->toBe($secret)
+        ->and($user->fresh()?->two_factor_confirmed_at)->toBeNull();
+});

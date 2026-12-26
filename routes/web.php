@@ -1,7 +1,12 @@
 <?php
 
+use Illuminate\Cookie\Middleware\AddQueuedCookiesToResponse;
+use Illuminate\Foundation\Http\Middleware\PreventRequestForgery;
+use Illuminate\Session\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
+use Illuminate\View\Middleware\ShareErrorsFromSession;
 use Magna\Plugins\PluginIconController;
+use Magna\Themes\ThemeAssetController;
 
 // The Magna admin panel (Filament) is mounted at the root path "/".
 // Guests visiting "/" are redirected to "/login" by the panel's auth
@@ -22,3 +27,11 @@ Route::get('/dashboard', function () {
 Route::get('/plugin-icons/{vendor}/{package}', [PluginIconController::class, 'show'])
     ->middleware('auth')
     ->name('plugins.icon');
+
+// A theme's static files (stylesheets, fonts, images). Public, immutable and
+// cookie-free so a CDN can hold them; the content hash in the URL busts it.
+// Themes feature-detect with Route::has('magna.theme-assets').
+Route::get('/theme-assets/{vendor}/{theme}/{path}', [ThemeAssetController::class, 'show'])
+    ->where('path', '.*')
+    ->withoutMiddleware([StartSession::class, ShareErrorsFromSession::class, AddQueuedCookiesToResponse::class, PreventRequestForgery::class])
+    ->name('magna.theme-assets');

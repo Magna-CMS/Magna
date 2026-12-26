@@ -16,6 +16,7 @@ use Magna\Media\MediaConversion;
 use Magna\Media\MediaIngestor;
 use Magna\Media\MediaUrlResolver;
 use Magna\Media\MediaViewObject;
+use Magna\Settings\MediaSettings;
 use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
@@ -270,6 +271,102 @@ it('accepts an image within the pixel dimension limit', function (): void {
     expect($media)->not->toBeNull();
 });
 
+// ── Privacy: metadata on verbatim-stored rasters ─────────────────────────────
+
+/** Minimal little-endian TIFF (header + one-entry IFD); finfo says image/tiff. */
+function mediaTestTiff(): string
+{
+    return "II\x2A\x00\x08\x00\x00\x00"
+        ."\x01\x00"
+        ."\x00\x01\x03\x00\x01\x00\x00\x00\x01\x00\x00\x00"
+        ."\x00\x00\x00\x00";
+}
+
+/*
+ * A verbatim-stored raster never goes through the metadata-stripping
+ * re-encode, and a phone photo's EXIF carries GPS. When a stripper exists
+ * the stored bytes are the stripped ones; when none exists the original
+ * bytes are kept — they are only served as an attachment either way.
+ * The stripper itself is faked: whether this runner has Imagick must not
+ * decide what the pipeline's contract is.
+ */
+it('stores the stripped bytes for a verbatim raster when a stripper is available', function (): void {
+    Storage::fake('public');
+    Queue::fake();
+
+    $ingestor = new class(app(ConversionPresetRegistry::class)) extends MediaIngestor
+    {
+        protected function stripMetadata(string $content): ?string
+        {
+            return 'STRIPPED-BYTES';
+        }
+    };
+
+    $path = mediaWriteTemp(mediaTestTiff());
+
+    try {
+        $media = $ingestor->ingest($path, 'scan.tif');
+    } finally {
+        unlink($path);
+    }
+
+    expect(Storage::disk('public')->get($media->path))->toBe('STRIPPED-BYTES');
+});
+
+it('keeps a verbatim raster byte-identical when no stripper is available', function (): void {
+    Storage::fake('public');
+    Queue::fake();
+
+    $ingestor = new class(app(ConversionPresetRegistry::class)) extends MediaIngestor
+    {
+        protected function stripMetadata(string $content): ?string
+        {
+            return null; // no Imagick, or a container it cannot parse
+        }
+    };
+
+    $path = mediaWriteTemp(mediaTestTiff());
+
+    try {
+        $media = $ingestor->ingest($path, 'scan.tif');
+    } finally {
+        unlink($path);
+    }
+
+    expect(Storage::disk('public')->get($media->path))->toBe(mediaTestTiff());
+});
+
+/*
+ * Regression: an IMAGE_MIMES raster on a build without its decoder (AVIF on
+ * stock GD is the common case) used to fall through to verbatim storage —
+ * skipping the payload-stripping re-encode and the dimension guard — while
+ * staying on the inline-safe serve path. The re-encode is the security step;
+ * an upload it cannot run on must be refused, not quietly stored.
+ */
+it('refuses a decodable-class raster when the build lacks its decoder', function (): void {
+    Storage::fake('public');
+    Queue::fake();
+
+    $ingestor = new class(app(ConversionPresetRegistry::class)) extends MediaIngestor
+    {
+        protected function canDecodeImage(string $mime): bool
+        {
+            return false; // simulate e.g. a stock GD build without AVIF support
+        }
+    };
+
+    $path = mediaWriteTemp(mediaTestJpeg());
+
+    try {
+        expect(fn () => $ingestor->ingest($path, 'photo.jpg'))
+            ->toThrow(MediaIngestException::class, 'cannot decode image/jpeg');
+    } finally {
+        unlink($path);
+    }
+
+    Storage::disk('public')->assertDirectoryEmpty('media');
+});
+
 // ── Conversions: queued ───────────────────────────────────────────────────────
 
 it('dispatches a conversion job per preset when a JPEG is ingested', function (): void {
@@ -407,4 +504,78 @@ it('magna:media:reconvert queues jobs for all image media', function (): void {
 
     // 2 image records × 3 default presets (thumb, card, hero) = 6 jobs
     Queue::assertPushed(ProcessMediaConversionJob::class, 6);
+});
+
+/*
+|--------------------------------------------------------------------------
+| The library holds what a library is asked to hold
+|--------------------------------------------------------------------------
+|
+| Roya's staff could not put a phone photo, a slide deck or a CSV into a
+| collection: the ingestor refused everything outside a short allowlist, and the
+| collection controller turned that refusal into "That kind of file cannot be
+| uploaded here" against the file field. The allowlist is still an allowlist —
+| what stays out is anything a browser or a host can execute.
+*/
+
+it('accepts the document and media types an office actually exchanges', function (array $mimes, string $bytes): void {
+    Storage::fake('public');
+
+    $path = tempnam(sys_get_temp_dir(), 'ingest');
+    file_put_contents($path, $bytes);
+
+    $media = app(MediaIngestor::class)->ingest($path, 'attachment');
+
+    // The sniff is libmagic's, and csv-by-content is where its versions
+    // disagree: one build answers text/csv, another text/plain for the same
+    // bytes. What this test owns is acceptance — the sniffed type is on the
+    // allowlist and the bytes land verbatim — so any of the types libmagic
+    // is known to answer will do.
+    expect($media->mime_type)->toBeIn($mimes);
+
+    // Stored verbatim: nothing here is a raster this build can decode, so
+    // re-encoding it would be a failure rather than a safeguard.
+    expect(Storage::disk('public')->get($media->path))->toBe($bytes);
+
+    @unlink($path);
+})->with([
+    'plain text' => [['text/plain'], 'a note
+'],
+    'csv' => [['text/csv', 'text/plain'], 'one,two
+1,2
+'],
+]);
+
+it('still refuses what a browser or a host can execute', function (): void {
+    Storage::fake('public');
+
+    $path = tempnam(sys_get_temp_dir(), 'ingest');
+    file_put_contents($path, '<?php echo "owned";');
+
+    expect(fn () => app(MediaIngestor::class)->ingest($path, 'payload.php'))
+        ->toThrow(MimeTypeNotAllowedException::class);
+
+    @unlink($path);
+});
+
+it('sizes a document against the document ceiling, not the image one', function (): void {
+    // The two ceilings ship different defaults, and every non-image type used to
+    // fall through a match arm to the image one — so a type added to the
+    // allowlist and not to that list silently inherited the smaller limit.
+    $settings = MediaSettings::get();
+    $settings->max_image_upload_bytes = 1_048_576;
+    $settings->max_document_upload_bytes = 8_388_608;
+    $settings->save();
+
+    Storage::fake('public');
+
+    $path = tempnam(sys_get_temp_dir(), 'ingest');
+    file_put_contents($path, str_repeat('x', 2_000_000).'
+');
+
+    $media = app(MediaIngestor::class)->ingest($path, 'big.txt');
+
+    expect($media->mime_type)->toBe('text/plain');
+
+    @unlink($path);
 });

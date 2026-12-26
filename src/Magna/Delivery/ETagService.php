@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Magna\Delivery;
 
 use Illuminate\Http\Request;
+use Magna\Auth\ApiKey;
 use Magna\Users\User;
 
 /**
@@ -49,6 +50,14 @@ final class ETagService
      */
     public static function scopeSignature(Request $request): string
     {
+        // X-Magna-Key callers carry no Sanctum user, only the resolved key on
+        // the request; without this they would all share the anonymous slot.
+        $apiKey = $request->attributes->get('magna_api_key');
+
+        if ($apiKey instanceof ApiKey) {
+            return 'key:'.$apiKey->id;
+        }
+
         $user = $request->user();
 
         // Narrowed to the model rather than probed with method_exists(): an
