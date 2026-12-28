@@ -144,7 +144,8 @@ final class UpdateFinalizer
         if ($reached < self::rank(RunState::CachesCleared)) {
             $this->progress('Refreshing caches…', 94, $to);
             $this->refresh->clearCaches();
-            $this->rewarmCaches($journal);
+            $caches = $journal->get('caches', []);
+            $this->refresh->rewarm(is_array($caches) ? $caches : []);
             $this->primeStaleClassMap($journal, $to);
             $journal->transition(RunState::CachesCleared);
         }
@@ -213,26 +214,6 @@ final class UpdateFinalizer
         }
 
         return $problems;
-    }
-
-    /** Only what was warm before the switch, so a site that never cached is not made to. */
-    private function rewarmCaches(UpdateJournal $journal): void
-    {
-        $caches = $journal->get('caches', []);
-        $caches = is_array($caches) ? $caches : [];
-
-        foreach (['config' => 'config:cache', 'routes' => 'route:cache'] as $key => $command) {
-            if (($caches[$key] ?? false) !== true) {
-                continue;
-            }
-
-            try {
-                Artisan::call($command);
-                $this->log->line("`{$command}` re-warmed.");
-            } catch (Throwable $e) {
-                $this->log->line("`{$command}` could not re-warm: ".$e->getMessage());
-            }
-        }
     }
 
     private function primeStaleClassMap(UpdateJournal $journal, string $to): void

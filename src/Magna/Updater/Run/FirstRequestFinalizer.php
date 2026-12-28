@@ -10,7 +10,7 @@ use Throwable;
 
 /**
  * The first request that boots the new release finishes the update,
- * whoever sent it.
+ * whoever sent it — after its response has gone out.
  *
  * A switched update is finished under the new code by whichever process
  * gets there first: the admin's poll, the finalize job, the scheduler's
@@ -20,14 +20,25 @@ use Throwable;
  * switched but not finished is a site in maintenance mode with nobody
  * coming. Every request boots the application before the maintenance
  * middleware turns it away, so a request is always coming: this finishes the
- * run from it, and the visitor who sent it then sees the updated site rather
- * than the maintenance page.
+ * run from it.
+ *
+ * It runs from the application's terminating callbacks, never during boot.
+ * Finishing clears and re-warms the route and config caches, and doing that
+ * inside a request being served swaps the router and the global application
+ * out from under it: Livewire's persistent-middleware check then answered
+ * the admin's own progress poll with a 404. So the visitor who triggers the
+ * run is served the maintenance page (503, Retry-After 15 s) and the NEXT
+ * request sees the updated site. The admin's poll still finishes the run
+ * itself, inline from `pollCoreUpdate`, after routing and persistent
+ * middleware have already run; the poll after that reads Completed and
+ * reloads the page.
  *
  * Idle cost is one stat of the boot-guard marker, which exists only between
- * switch and commit. The journal's lock keeps two requests from finishing
- * the same run, and nothing here throws: a request is served whatever state
- * the site is in. Under Octane the application boots once per worker, so
- * this runs once there; the other carriers remain.
+ * switch and commit; the provider checks it before registering this at all.
+ * The journal's lock keeps two requests from finishing the same run, and
+ * nothing here throws: a request is served whatever state the site is in.
+ * Under Octane the application boots once per worker, so this is registered
+ * once there; the other carriers remain.
  */
 final class FirstRequestFinalizer
 {

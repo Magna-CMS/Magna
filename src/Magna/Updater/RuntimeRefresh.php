@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Magna\Updater;
 
+use Illuminate\Container\Container;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Facade;
 use Laravel\Octane\OctaneServiceProvider;
 use Magna\Admin\AdminAssetPublisher;
 use Magna\Support\Runtime;
@@ -27,6 +30,7 @@ final class RuntimeRefresh
     public function __construct(
         private readonly UpdateRunLog $log,
         private readonly AdminAssetPublisher $assets,
+        private readonly Application $app,
     ) {}
 
     /** Everything, in the order the old apply did it. */
@@ -58,6 +62,42 @@ final class RuntimeRefresh
         $this->assets->requestPublish();
     }
 
+    /**
+     * Warm again what was warm before the switch, and nothing else, so a site
+     * that never cached is not made to. $caches is the journal's map of what
+     * was warm: `config` and `routes`, each true or absent.
+     *
+     * The commands run in-process, inside whatever request or job is finishing
+     * the update, and `config:cache` boots a second application to read the
+     * fresh configuration and never puts the global one back. After it the
+     * container, the facades and so `request()` belong to that console
+     * application, and everything later in the same request sees `localhost`
+     * and an empty router. Laravel's own `route:cache` restores them; this does
+     * the same for both, after every command.
+     *
+     * @param  array<array-key, mixed>  $caches
+     */
+    public function rewarm(array $caches): void
+    {
+        foreach (['config' => 'config:cache', 'routes' => 'route:cache'] as $key => $command) {
+            if (($caches[$key] ?? false) !== true) {
+                continue;
+            }
+
+            // The log reads config(), so it is written after the restore.
+            try {
+                Artisan::call($command);
+                $outcome = "`{$command}` re-warmed.";
+            } catch (Throwable $e) {
+                $outcome = "`{$command}` could not re-warm: ".$e->getMessage();
+            } finally {
+                $this->restoreApplication();
+            }
+
+            $this->log->line($outcome);
+        }
+    }
+
     public function restartWorkers(): void
     {
         $this->call('queue:restart');
@@ -76,6 +116,13 @@ final class RuntimeRefresh
         if (class_exists(OctaneServiceProvider::class) && Runtime::isOctane()) {
             $this->call('octane:reload');
         }
+    }
+
+    private function restoreApplication(): void
+    {
+        Container::setInstance($this->app);
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication($this->app);
     }
 
     /** A cache that will not clear is a slower site, not a failed update. */

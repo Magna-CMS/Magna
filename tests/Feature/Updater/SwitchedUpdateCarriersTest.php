@@ -18,6 +18,7 @@ use Magna\Updater\Run\RunRollback;
 use Magna\Updater\Run\RunState;
 use Magna\Updater\Run\UpdateJournal;
 use Magna\Updater\UpdatePaths;
+use Magna\Updater\UpdaterServiceProvider;
 use Symfony\Component\Filesystem\Filesystem;
 use Tests\TestCase;
 
@@ -140,6 +141,59 @@ it('costs an idle request nothing more than one stat', function (): void {
         // planted above stays exactly as it was.
         expect(app(FirstRequestFinalizer::class)->run())->toBeNull()
             ->and(UpdateJournal::open($paths, 'run1')?->state())->toBe(RunState::FinalizePending);
+    } finally {
+        (new Filesystem)->remove($paths->basePath);
+    }
+});
+
+/**
+ * Provider boot as a web request sees it. The application under test booted
+ * long before the fixture existed, and as a console, so the provider is
+ * booted once more here, on its own, the way a new request would boot it.
+ */
+function bootUpdaterAsWebRequest(): void
+{
+    $property = new ReflectionProperty(app(), 'isRunningInConsole');
+    $property->setValue(app(), false);
+
+    (new UpdaterServiceProvider(app()))->boot();
+}
+
+it('does not finish a switched update while the request is booting, only after its response', function (): void {
+    $paths = carrierInstall();
+    file_put_contents(RunRollback::bootGuardMarker($paths), (string) json_encode(['run' => 'run1']));
+    CoreUpdateProgress::set(CoreUpdateState::Switched, 'Switched…', 80, MagnaServiceProvider::VERSION);
+    Artisan::call('down');
+
+    try {
+        bootUpdaterAsWebRequest();
+
+        // Booted, nothing served yet: the caches and the router are still the
+        // request's own, so the run must not have touched them.
+        expect(UpdateJournal::open($paths, 'run1')?->state())->toBe(RunState::FinalizePending);
+
+        // The visitor who triggers it is turned away by maintenance mode…
+        $this->get('/')->assertStatus(503);
+
+        // …and the run finishes when the request terminates.
+        expect(UpdateJournal::open($paths, 'run1')?->state())->toBe(RunState::Completed)
+            ->and(app()->maintenanceMode()->active())->toBeFalse()
+            ->and(is_file(RunRollback::bootGuardMarker($paths)))->toBeFalse();
+    } finally {
+        Artisan::call('up');
+        CoreUpdateProgress::forget();
+        (new Filesystem)->remove($paths->basePath);
+    }
+});
+
+it('registers nothing for a request that boots with no run switched', function (): void {
+    $paths = carrierInstall();
+
+    try {
+        bootUpdaterAsWebRequest();
+        $this->get('/');
+
+        expect(UpdateJournal::open($paths, 'run1')?->state())->toBe(RunState::FinalizePending);
     } finally {
         (new Filesystem)->remove($paths->basePath);
     }

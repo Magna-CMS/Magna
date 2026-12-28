@@ -16,6 +16,8 @@ use Magna\Updater\Console\CoreStatusCommand;
 use Magna\Updater\Events\CoreUpdateFailed;
 use Magna\Updater\Listeners\NotifyCoreUpdateFailed;
 use Magna\Updater\Run\FirstRequestFinalizer;
+use Magna\Updater\Run\RunOutcome;
+use Magna\Updater\Run\RunRollback;
 use Magna\Updater\Run\UpdateJournal;
 use Symfony\Component\Filesystem\Filesystem;
 
@@ -94,8 +96,11 @@ class UpdaterServiceProvider extends ServiceProvider
         // The first request that boots the new release finishes a switched
         // update, whoever sent it — see FirstRequestFinalizer. Never from the
         // console: the commands there say explicitly what happens to a run.
-        if (! $this->app->runningInConsole()) {
-            $this->app->make(FirstRequestFinalizer::class)->run();
+        // And never during boot: the finish clears and re-warms the route and
+        // config caches, which would pull them out from under the request
+        // being served. After the response is sent nothing is being served.
+        if (! $this->app->runningInConsole() && is_file(RunRollback::bootGuardMarker($this->app->make(UpdatePaths::class)))) {
+            $this->app->terminating(fn (): ?RunOutcome => $this->app->make(FirstRequestFinalizer::class)->run());
         }
     }
 }
