@@ -150,7 +150,7 @@ jobs:
       - name: Build the archive (manifest + engine, self-verified)
         run: php bin/build-release.php
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-archive
           path: downloads/magna-cms-v*.zip
