@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
@@ -158,4 +159,25 @@ it('prunes a backup that has no secondary copy without touching other disks', fu
 
     expect(BackupRun::query()->find($old->id))->toBeNull()
         ->and(Storage::disk('secondary')->exists('mirror/unrelated.zip'))->toBeTrue();
+});
+
+it('still prunes the run and warns when the secondary disk throws on delete', function (): void {
+    $broken = Mockery::mock(Filesystem::class);
+    $broken->shouldReceive('delete')->andThrow(new RuntimeException('offsite unreachable'));
+    Storage::set('offsite', $broken);
+
+    $settings = BackupSettings::get();
+    $settings->retention_count = 1;
+    $settings->retention_days = 0;
+    $settings->save();
+
+    $old = makeBackupRun('30');
+    $old->forceFill(['secondary_disk' => 'offsite', 'secondary_path' => 'offsite/old.zip'])->save();
+    makeBackupRun('1');
+
+    $exit = Artisan::call('magna:backup:prune');
+
+    expect($exit)->toBe(0)
+        ->and(Artisan::output())->toContain('offsite unreachable')
+        ->and(BackupRun::query()->find($old->id))->toBeNull();
 });

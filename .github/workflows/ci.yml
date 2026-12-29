@@ -137,7 +137,7 @@ jobs:
         run: composer install --no-interaction --prefer-dist --no-dev --optimize-autoloader --no-scripts
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
           cache: npm
@@ -150,7 +150,7 @@ jobs:
       - name: Build the archive (manifest + engine, self-verified)
         run: php bin/build-release.php
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-archive
           path: downloads/magna-cms-v*.zip
