@@ -79,9 +79,10 @@ class BackupPruneCommand extends Command
 
         try {
             Storage::disk($disk)->delete($path);
-        } catch (Throwable) {
-            // Disk unreachable — still prune the DB row; nothing more we can
-            // do about the orphaned file from here.
+        } catch (Throwable $e) {
+            // Disk unreachable — still prune the DB row, but leave a trace of
+            // the orphaned object so it can be removed by hand.
+            $this->warn("Could not delete [{$path}] on disk [{$disk}]: {$e->getMessage()}");
         }
     }
 }
