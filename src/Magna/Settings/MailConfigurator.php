@@ -64,6 +64,10 @@ final class MailConfigurator
      */
     public function apply(): void
     {
+        // Remember the environment's own default before the first fold
+        // replaces it (see untouchedHost()).
+        $this->environmentDefault();
+
         $before = $this->fingerprint();
 
         $this->applyToConfig();
@@ -109,7 +113,7 @@ final class MailConfigurator
          * and mail going to localhost:25. The one field that could have saved
          * them was the one the driver made irrelevant.
          */
-        if (self::needsHost($mailer) && ($settings->host === '' || $settings->host === 'localhost')) {
+        if (self::needsHost($mailer) && $this->untouchedHost($settings->host)) {
             $this->applyFrom($settings);
 
             return;
@@ -212,6 +216,53 @@ final class MailConfigurator
     private static function needsHost(string $mailer): bool
     {
         return $mailer === 'smtp';
+    }
+
+    /** Where the environment's own mail default is remembered, see below. */
+    private const ENVIRONMENT_DEFAULT_KEY = 'magna.mail.environment_default';
+
+    /**
+     * Whether the stored SMTP host says "nothing was configured here".
+     *
+     * An empty host always does. `localhost` is the class default, so it is
+     * ambiguous: a site that never opened the page, or one whose administrator
+     * picked SMTP to the server's own mail service, which on a Virtualmin or
+     * cPanel box is exactly localhost. It is only treated as untouched when the
+     * environment already sends mail some other way, because that is the site
+     * the guard protects. Otherwise there is nothing to protect: with no
+     * MAIL_MAILER in `.env` Laravel falls back to "log", and skipping the
+     * panel's choice is how an Email page showing SMTP left a live site
+     * sending nothing.
+     */
+    private function untouchedHost(string $host): bool
+    {
+        if ($host === '') {
+            return true;
+        }
+
+        if ($host !== 'localhost') {
+            return false;
+        }
+
+        return $this->environmentDefault() !== 'log';
+    }
+
+    /**
+     * The mail default the process booted with, before any fold.
+     *
+     * apply() runs again after a save and on every Octane request, by which
+     * time `mail.default` may hold this class's own earlier answer. Asking it
+     * then would mistake the panel's choice for the environment's. Kept in the
+     * config rather than a static so each test, and each Octane snapshot,
+     * carries its own.
+     */
+    private function environmentDefault(): mixed
+    {
+        if ($this->config->get(self::ENVIRONMENT_DEFAULT_KEY) === null) {
+            $this->config->set(self::ENVIRONMENT_DEFAULT_KEY, $this->config->get('mail.default'));
+        }
+
+        return $this->config->get(self::ENVIRONMENT_DEFAULT_KEY);
     }
 
     /**
