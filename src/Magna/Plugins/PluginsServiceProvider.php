@@ -35,9 +35,10 @@ class PluginsServiceProvider extends ServiceProvider
             return new PluginDiscovery($this->app->basePath());
         });
 
-        // Singleton so its "already registered" set is shared — boot registers
-        // every enabled plugin, and an install/update in the same request
-        // registers again for the plugin it just wrote.
+        // Singleton for cheap reuse within a request. The idempotency guards
+        // themselves are static on the class: spl_autoload_register() is
+        // process-global, so a fresh container (a test, an Octane worker)
+        // must not re-register what the process already knows.
         $this->app->singleton(PluginAutoloader::class);
 
         $this->app->singleton(PluginManager::class, function (): PluginManager {

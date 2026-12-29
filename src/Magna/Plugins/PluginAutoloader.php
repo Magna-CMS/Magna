@@ -42,17 +42,29 @@ use Magna\Support\ComposerLoader;
  */
 final class PluginAutoloader
 {
+    /**
+     * All of this state is static because spl_autoload_register() is: a
+     * registered callback outlives the container instance that created it.
+     * Anything one PluginAutoloader instance has taught the process-wide
+     * autoloader stack is therefore a fact about the PROCESS, and the guards
+     * that keep register() idempotent must live at the same scope. With them
+     * on the instance instead, every fresh app (each test in a suite run,
+     * every worker boot under Octane) appended one more fallback closure and
+     * one more duplicate directory to Composer's PSR-4 rules — thousands of
+     * dead callbacks each walking the filesystem on every class-lookup miss.
+     */
+
     /** @var array<string, true> Prefix+path pairs already registered this process. */
-    private array $registered = [];
+    private static array $registered = [];
 
     /** @var array<string, list<string>> PSR-4 prefix => absolute directories, for our own loader. */
-    private array $prefixes = [];
+    private static array $prefixes = [];
 
-    private bool $fallbackRegistered = false;
+    private static bool $fallbackRegistered = false;
 
-    private ?ClassLoader $loader = null;
+    private static ?ClassLoader $loader = null;
 
-    private bool $resolved = false;
+    private static bool $resolved = false;
 
     /**
      * Idempotent: safe to call for every enabled plugin on every boot.
@@ -109,7 +121,7 @@ final class PluginAutoloader
                 }
 
                 $key = $prefix.'|'.$absolute;
-                if (isset($this->registered[$key])) {
+                if (isset(self::$registered[$key])) {
                     continue;
                 }
 
@@ -123,10 +135,10 @@ final class PluginAutoloader
                 $this->repairClassMap($loader, $prefix, $absolute);
 
                 // And ours, which answers whatever mode Composer is in.
-                $this->prefixes[$prefix][] = $absolute;
+                self::$prefixes[$prefix][] = $absolute;
                 $this->registerFallback();
 
-                $this->registered[$key] = true;
+                self::$registered[$key] = true;
             }
         }
     }
@@ -139,19 +151,21 @@ final class PluginAutoloader
      */
     private function registerFallback(): void
     {
-        if ($this->fallbackRegistered) {
+        if (self::$fallbackRegistered) {
             return;
         }
 
-        $this->fallbackRegistered = true;
+        self::$fallbackRegistered = true;
 
-        spl_autoload_register(function (string $class): void {
-            foreach ($this->prefixes as $prefix => $directories) {
+        spl_autoload_register(static function (string $class): void {
+            foreach (self::$prefixes as $prefix => $directories) {
                 if (! str_starts_with($class, $prefix)) {
                     continue;
                 }
 
                 $relative = str_replace('\\', '/', substr($class, strlen($prefix))).'.php';
+
+                $live = [];
 
                 foreach ($directories as $directory) {
                     $file = $directory.'/'.$relative;
@@ -161,6 +175,22 @@ final class PluginAutoloader
 
                         return;
                     }
+
+                    // A plugin directory that has gone (uninstall, a test's
+                    // temp dir) — stop stat()ing inside it on every future
+                    // miss. Its $registered key goes too, so a reinstall at
+                    // the same path registers cleanly.
+                    if (is_dir($directory)) {
+                        $live[] = $directory;
+                    } else {
+                        unset(self::$registered[$prefix.'|'.$directory]);
+                    }
+                }
+
+                if ($live === []) {
+                    unset(self::$prefixes[$prefix]);
+                } elseif (count($live) !== count($directories)) {
+                    self::$prefixes[$prefix] = $live;
                 }
             }
         });
@@ -221,12 +251,12 @@ final class PluginAutoloader
 
     private function loader(): ?ClassLoader
     {
-        if ($this->resolved) {
-            return $this->loader;
+        if (self::$resolved) {
+            return self::$loader;
         }
 
-        $this->resolved = true;
+        self::$resolved = true;
 
-        return $this->loader = ComposerLoader::instance();
+        return self::$loader = ComposerLoader::instance();
     }
 }
