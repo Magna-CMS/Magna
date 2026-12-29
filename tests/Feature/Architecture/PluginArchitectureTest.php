@@ -227,6 +227,8 @@ it('keeps every adopted quality kit whole, and its analysis level a one-way ratc
         'magna/docs' => 0,
         'magna/forms' => 8,
         'magna/marketplace' => 0,
+        // Passes level 9 with no baseline (probed 2026-12-30).
+        'magna/message-lite' => 9,
         'magna/pages' => 0,
         'magna/plugin-manager' => 3,
         // Probed 2026-12-12 at adoption; level 5 reports 4 view-string errors.
