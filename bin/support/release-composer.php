@@ -23,8 +23,15 @@ declare(strict_types=1);
  *   - a client's plugin wired in by absolute path, which the "is it under
  *     plugins-dev/?" test read as a library and shipped in a public archive.
  *
+ * Side-effect free, but not dependency free: path_repo_dir() resolves a
+ * repository URL through Magna\Support\ComposerPathRepository, so an includer
+ * must have Composer's autoloader (build-release.php requires it before the
+ * first call; the test suite boots with it).
+ *
  * @see tests/Unit/Release/ReleaseComposerTest.php
  */
+
+use Magna\Support\ComposerPathRepository;
 
 /**
  * Remove packages the profile does not ship, and promote the ones it does from
@@ -266,14 +273,19 @@ function path_repo_public_constraint(string $root, string $url): ?string
  * Both shapes occur: repositories are relative in a working copy
  * ("plugins-dev/magna/docs", "../magna-plugin-sdk") and absolute once the hub
  * build has resolved them ("/srv/src/..." on POSIX, "C:/Users/..." on
- * Windows). A sibling checkout reached through "../" has to resolve as a real
- * path — trimming the dots off instead pointed it back inside the app root,
- * where nothing lives, and the SDK repository then looked unidentifiable.
+ * Windows). Which of the two a URL is comes from ComposerPathRepository,
+ * shared with the readers in src/ that answer the same question at runtime —
+ * PluginDiscovery shipped for a while with only half of this rule, and dropped
+ * every absolutely-wired plugin because of it.
+ *
+ * The realpath() is this caller's own: a sibling checkout reached through "../"
+ * has to resolve as a real path before its manifests can be read — trimming
+ * the dots off instead pointed it back inside the app root, where nothing
+ * lives, and the SDK repository then looked unidentifiable.
  */
 function path_repo_dir(string $root, string $url): string
 {
-    $isAbsolute = str_starts_with($url, '/') || preg_match('#^[A-Za-z]:[/\\\\]#', $url) === 1;
-    $dir = $isAbsolute ? $url : $root.'/'.$url;
+    $dir = ComposerPathRepository::resolve($root, $url);
 
     return rtrim(str_replace('\\', '/', realpath($dir) ?: $dir), '/');
 }
