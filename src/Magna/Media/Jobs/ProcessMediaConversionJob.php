@@ -12,6 +12,7 @@ use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Intervention\Image\Drivers\Gd\Driver;
+use Intervention\Image\Format;
 use Intervention\Image\ImageManager;
 use Intervention\Image\Interfaces\ImageInterface;
 use Magna\Media\ConversionPreset;
@@ -76,7 +77,7 @@ class ProcessMediaConversionJob implements ShouldQueue
     private function generateVariants(Media $media, ConversionPreset $preset, string $sourcePath): void
     {
         $manager = new ImageManager(new Driver);
-        $image = $manager->read($sourcePath);
+        $image = $manager->decodePath($sourcePath);
 
         if ($preset->fit) {
             $image->cover($preset->width, $preset->height);
@@ -123,8 +124,8 @@ class ProcessMediaConversionJob implements ShouldQueue
         int $quality,
     ): void {
         $content = (string) match ($format) {
-            'webp' => $image->toWebp($quality),
-            'avif' => $image->toAvif($quality),
+            'webp' => $image->encodeUsingFormat(Format::WEBP, quality: $quality),
+            'avif' => $image->encodeUsingFormat(Format::AVIF, quality: $quality),
         };
 
         $path = $basePath.'.'.$format;
