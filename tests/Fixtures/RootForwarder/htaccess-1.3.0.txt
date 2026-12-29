@@ -1,0 +1,26 @@
+# Magna root forwarder (Apache / LiteSpeed).
+#
+# Serves the whole application from public/ while keeping the archive extracted
+# at the domain root. Requests for application internals (.env, source, vendor,
+# storage, …) never resolve to a real file and are denied outright.
+
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+
+    # Block direct access to sensitive top-level paths.
+    RewriteRule ^(\.env|\.git|composer\.(json|lock)|artisan) - [F,L]
+    RewriteRule ^(app|bootstrap|config|database|lang|resources|routes|schemas|src|storage|tests|vendor)(/|$) - [F,L]
+
+    # Forward everything else into public/ where the real front controller lives.
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>
+
+<IfModule !mod_rewrite.c>
+    # Without mod_rewrite, index.php still forwards to public/index.php,
+    # but static assets under /build will not resolve. Enable mod_rewrite
+    # or point the document root at public/ for full functionality.
+    DirectoryIndex index.php
+</IfModule>

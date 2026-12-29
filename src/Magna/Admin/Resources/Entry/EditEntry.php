@@ -8,7 +8,9 @@ use Filament\Actions\Action;
 use Filament\Actions\DeleteAction;
 use Filament\Forms\Components\DateTimePicker;
 use Filament\Forms\Components\Hidden;
+use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
+use Filament\Support\Exceptions\Halt;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Contracts\View\View;
 use Illuminate\Database\Eloquent\Model;
@@ -19,6 +21,7 @@ use Magna\Admin\Resources\EntryResource;
 use Magna\Content\Entry;
 use Magna\Content\EntryManager;
 use Magna\Content\EntryStatus;
+use Magna\Content\Exceptions\SchemaException;
 use Magna\Content\FieldTypes\JsonField;
 use Magna\Content\Models\Revision;
 
@@ -50,11 +53,19 @@ class EditEntry extends EditRecord
         $manager = app(EntryManager::class);
         $actorId = auth()->id();
 
-        return $manager->update(
-            $record instanceof Entry ? $record : $this->entry(),
-            $data,
-            $actorId !== null ? (string) $actorId : null,
-        );
+        try {
+            return $manager->update(
+                $record instanceof Entry ? $record : $this->entry(),
+                $data,
+                $actorId !== null ? (string) $actorId : null,
+            );
+        } catch (SchemaException $e) {
+            // A refused move (cycle, URL collision) is the editor's to fix,
+            // not a server error: say why and keep the form open.
+            Notification::make()->title($e->getMessage())->danger()->send();
+
+            throw new Halt;
+        }
     }
 
     /**

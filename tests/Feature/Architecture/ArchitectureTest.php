@@ -240,9 +240,12 @@ it('declares no NOT NULL timestamp column without a default', function (): void 
     // not boot the application.
     $root = dirname(__DIR__, 3);
 
+    // First-party only, like the duplication scanner: client products in
+    // plugins-dev must not veto a core release (the 1.4.8 lesson that moved
+    // release-gates.php off the Plugins glob).
     $migrations = array_merge(
         glob($root.'/database/migrations/*.php') ?: [],
-        glob($root.'/plugins-dev/*/*/database/migrations/*.php') ?: [],
+        glob($root.'/plugins-dev/magna/*/database/migrations/*.php') ?: [],
     );
 
     expect($migrations)->not->toBe([]);
@@ -883,9 +886,7 @@ it('lets the pinned big classes only shrink', function (): void {
         'Admin/Pages/PluginsPage.php' => 707,
         'Licensing/LicenseClient.php' => 579,
         'Blocks/Livewire/BlockEditor.php' => 586,
-        // 546 + the maintenance-window skip in bootEnabledPlugins (1.7.2) —
-        // a correctness fix, not feature growth; the next split pays it back.
-        'Plugins/PluginManager.php' => 555,
+        'Plugins/PluginManager.php' => 514,
         // Update-driving and plugin-resolution logic moved into
         // Admin/Concerns traits; the page is presentation again.
         'Admin/Pages/SystemInfoPage.php' => 290,
@@ -945,11 +946,11 @@ it('never grows the number of app() call sites', function (): void {
         'Admin/Pages/ContentTypeBuilder.php' => 5,
         'Admin/Pages/Dashboard.php' => 2,
         'Admin/Pages/MailSettingsPage.php' => 2,
-        'Admin/Pages/PluginsPage.php' => 15,
+        'Admin/Pages/PluginsPage.php' => 13,
         'Admin/Pages/ProfilePage.php' => 1,
         'Admin/Pages/SettingsPage.php' => 2,
         'Admin/Pages/SystemInfoPage.php' => 4,
-        'Admin/Pages/ThemesPage.php' => 5,
+        'Admin/Pages/ThemesPage.php' => 4,
         'Admin/Resources/ApiKey/ManageApiKeys.php' => 1,
         'Admin/Resources/Entry/CreateEntry.php' => 2,
         'Admin/Resources/Entry/EditEntry.php' => 5,

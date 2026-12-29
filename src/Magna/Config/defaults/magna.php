@@ -147,6 +147,19 @@ return [
     | never write into the repository's real plugins-dev/ tree; production
     | installs use the repository default.
     */
+    /*
+    |--------------------------------------------------------------------------
+    | Public forms
+    |--------------------------------------------------------------------------
+    | `timestamp_max_age`: seconds a signed form timestamp (`_ts`) stays valid.
+    | Must outlast the longest page-cache lifetime of a page carrying a form.
+    | `token_throttle`: requests per minute per client to /_magna/form-token.
+    */
+    'forms' => [
+        'timestamp_max_age' => (int) env('MAGNA_FORM_TIMESTAMP_MAX_AGE', 86400),
+        'token_throttle' => (int) env('MAGNA_FORM_TOKEN_THROTTLE', 60),
+    ],
+
     'plugins' => [
         'dev_path' => env('MAGNA_PLUGINS_DEV_PATH'),
     ],

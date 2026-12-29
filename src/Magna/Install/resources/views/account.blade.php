@@ -20,7 +20,7 @@
         <div class="field">
             <label for="password">Password</label>
             <input type="password" id="password" name="password" minlength="12" required>
-            <div class="hint">At least 12 characters. A password manager's generated password is ideal.</div>
+            <div class="hint">At least 12 characters, with letters and numbers. A password manager's generated password is ideal.</div>
         </div>
 
         <div class="field">

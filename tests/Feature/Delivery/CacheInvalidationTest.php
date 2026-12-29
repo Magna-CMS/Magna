@@ -3,9 +3,11 @@
 declare(strict_types=1);
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
+use Magna\Auth\ApiKeyService;
 use Magna\Content\ContentType;
 use Magna\Content\Entry;
 use Magna\Content\EntryStatus;
@@ -254,6 +256,60 @@ it('delivery list response carries a Surrogate-Key header', function (): void {
     $response->assertOk();
 
     expect($response->headers->get('Surrogate-Key'))->toContain('type:inv_article');
+});
+
+it('token-authenticated delivery responses are private and never carry s-maxage', function (): void {
+    setupCacheType('inv_article');
+    cacheTestEntry('inv_article');
+    $token = cacheDeliveryToken();
+
+    $response = $this->getJson('/api/v1/content/inv_article', ['Authorization' => 'Bearer '.$token]);
+
+    expect($response->headers->get('Cache-Control'))->toContain('private')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('s-maxage')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('public');
+});
+
+it('api-key callers get their own cache slot, never the anonymous one', function (): void {
+    setupCacheType('inv_article');
+    cacheTestEntry('inv_article');
+    $creator = User::factory()->create();
+    $keys = [];
+    foreach (['one', 'two'] as $name) {
+        $keys[] = app(ApiKeyService::class)->generate(['name' => $name, 'scope' => 'delivery'], $creator);
+    }
+
+    $signatures = [];
+    foreach ($keys as $made) {
+        $request = Request::create('/api/v1/content/inv_article');
+        $request->attributes->set('magna_api_key', $made['record']);
+        $signatures[] = ETagService::scopeSignature($request);
+    }
+
+    expect($signatures[0])->not->toBe('anonymous')
+        ->and($signatures[0])->not->toBe($signatures[1]);
+
+    $response = $this->getJson('/api/v1/content/inv_article', [
+        'X-Magna-Key' => $keys[0]['key'],
+        'X-Magna-Secret' => $keys[0]['secret'],
+    ]);
+
+    expect($response->headers->get('Cache-Control'))->toContain('private')
+        ->and($response->headers->get('Cache-Control'))->not->toContain('s-maxage');
+});
+
+it('an application-cache hit emits the full Surrogate-Key set', function (): void {
+    setupCacheType('inv_article');
+    $entry = cacheTestEntry('inv_article');
+    $token = cacheDeliveryToken();
+    $headers = ['Authorization' => 'Bearer '.$token];
+
+    $miss = $this->getJson('/api/v1/content/inv_article', $headers);
+    $hit = $this->getJson('/api/v1/content/inv_article', $headers);
+
+    expect($hit->headers->get('X-Cache'))->toBe('HIT')
+        ->and($hit->headers->get('Surrogate-Key'))->toBe($miss->headers->get('Surrogate-Key'))
+        ->and($hit->headers->get('Surrogate-Key'))->toContain('entry:');
 });
 
 it('publish purges ONLY the affected type tag and not unrelated types', function (): void {

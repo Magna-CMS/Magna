@@ -33,8 +33,12 @@ class MediaUrlResolver
             }
         }
 
+        // A CDN hostname serves bytes with whatever headers the edge adds, so
+        // only inline-safe types may point there. Everything else — SVG and
+        // every verbatim-stored type — must reach MediaServeController (below)
+        // for its attachment + nosniff policy, CDN configured or not.
         $cdnUrl = UrlSettings::get()->cdn_url;
-        if ($cdnUrl !== '') {
+        if ($cdnUrl !== '' && MediaTypePolicy::inlineSafe((string) $media->mime_type)) {
             return rtrim($cdnUrl, '/').'/'.ltrim($path, '/');
         }
 

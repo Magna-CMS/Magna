@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    Magna root forwarder for IIS. Requires the URL Rewrite module.
+
+    storage is deliberately absent from the deny list: media URLs are
+    /storage/media/... and have to reach public/storage, the link to
+    storage/app/public. "Forward to public" keeps the rest of storage/ private,
+    because it only ever rewrites into public/.
+-->
+<configuration>
+    <system.webServer>
+        <rewrite>
+            <rules>
+                <rule name="Deny app internals" stopProcessing="true">
+                    <match url="^(app|bootstrap|config|database|lang|resources|routes|schemas|src|tests|vendor|\.env|\.git)(/|$)" />
+                    <action type="CustomResponse" statusCode="403" statusReason="Forbidden" statusDescription="Forbidden" />
+                </rule>
+                <rule name="Forward to public" stopProcessing="true">
+                    <match url="^(?!public/)(.*)$" />
+                    <action type="Rewrite" url="public/{R:1}" />
+                </rule>
+            </rules>
+        </rewrite>
+    </system.webServer>
+</configuration>

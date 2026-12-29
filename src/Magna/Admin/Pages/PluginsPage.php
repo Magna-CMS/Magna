@@ -11,13 +11,17 @@ use Filament\Pages\Page;
 use Illuminate\Contracts\Support\Htmlable;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
+use Magna\Admin\Concerns\RoutesCatalogInstalls;
 use Magna\Admin\Concerns\ShowsMarketplaceDetails;
 use Magna\Admin\Concerns\SubmitsPluginFeedback;
 use Magna\Admin\Concerns\TracksPluginInstalls;
 use Magna\Licensing\Concerns\ChecksOutWithRazorpay;
+use Magna\Licensing\Concerns\ClaimsFreeProducts;
+use Magna\Licensing\LicenseClient;
 use Magna\Licensing\LicenseInstaller;
 use Magna\Licensing\LicenseStore;
 use Magna\Marketplace\MarketplaceClient;
+use Magna\Marketplace\PathInstallDetector;
 use Magna\Marketplace\PluginCatalogView;
 use Magna\Marketplace\PluginInstallStarter;
 use Magna\Plugins\Exceptions\PluginCompatibilityException;
@@ -32,6 +36,13 @@ class PluginsPage extends Page
     // Buying a paid plugin: open the order, show the gateway, wait for the
     // webhook. onOrderSettled() below is this page's half of it.
     use ChecksOutWithRazorpay;
+
+    // Install for a claimable (licence-delivered, free) catalog plugin:
+    // claim the zero-cost licence, then install through the signed pipe.
+    use ClaimsFreeProducts;
+
+    // Install clicks routed by delivery channel: licence pipe or Composer.
+    use RoutesCatalogInstalls;
 
     // "See more" on a catalog card: the full store listing in a modal.
     use ShowsMarketplaceDetails;
@@ -163,9 +174,9 @@ class PluginsPage extends Page
         foreach ($names as $name) {
             try {
                 match ($action) {
-                    'activate' => app(PluginManager::class)->enable($name),
-                    'deactivate' => app(PluginManager::class)->disable($name),
-                    'delete' => app(PluginManager::class)->uninstall($name),
+                    'activate' => $this->pluginManager()->enable($name),
+                    'deactivate' => $this->pluginManager()->disable($name),
+                    'delete' => $this->pluginManager()->uninstall($name),
                     default => null,
                 };
             } catch (Throwable) {
@@ -190,7 +201,7 @@ class PluginsPage extends Page
     public function enable(string $name): void
     {
         try {
-            app(PluginManager::class)->enable($name);
+            $this->pluginManager()->enable($name);
             Notification::make()->title('Plugin enabled.')->success()->send();
             $url = static::getUrl();
             $this->replaceUrl($url, 400);
@@ -210,7 +221,7 @@ class PluginsPage extends Page
     public function disable(string $name): void
     {
         try {
-            app(PluginManager::class)->disable($name);
+            $this->pluginManager()->disable($name);
             Notification::make()->title('Plugin disabled.')->success()->send();
             $url = static::getUrl();
             $this->replaceUrl($url, 400);
@@ -244,6 +255,22 @@ class PluginsPage extends Page
             // the same pinned `composer require` an install runs, so it goes
             // through the same queue-with-inline-fallback machinery.
             if ($this->marketplaceOffersUpdate($name)) {
+                // A plugin installed from a local folder cannot be moved to a
+                // release by Composer — that folder's repository outranks
+                // every other one, so the pinned require always dies with a
+                // resolver error nobody on the admin side can act on. Say what
+                // is going on and run nothing.
+                if (app(PathInstallDetector::class)->isPathInstalled($name)) {
+                    Notification::make()
+                        ->title(PathInstallDetector::noticeTitle())
+                        ->body(PathInstallDetector::noticeBody($this->installedDisplayName($name)))
+                        ->warning()
+                        ->persistent()
+                        ->send();
+
+                    return;
+                }
+
                 if (! app(PluginInstallStarter::class)->start($name, update: true)) {
                     Notification::make()
                         ->title("Can't update that")
@@ -264,7 +291,7 @@ class PluginsPage extends Page
             // Nothing to fetch: the newer files are already on disk (a
             // plugins-dev plugin someone replaced). Re-enable syncs the version
             // from the manifest and re-runs any new migrations.
-            app(PluginManager::class)->enable($name);
+            $this->pluginManager()->enable($name);
             Notification::make()->title('Plugin updated.')->success()->send();
             $url = static::getUrl();
             $this->replaceUrl($url, 400);
@@ -330,11 +357,17 @@ class PluginsPage extends Page
             ->modalSubmitActionLabel('Allow & install')
             ->modalCancelActionLabel('Cancel')
             ->color('primary')
-            ->action(function (): void {
+            ->action(function (LicenseClient $licenses, LicenseInstaller $installer, MarketplaceClient $marketplace): void {
                 $package = $this->pendingPluginName ?? '';
                 $this->pendingPluginName = null;
 
                 if ($package === '') {
+                    return;
+                }
+
+                // Licence-delivered rows (claimable, licence-gated, hosted
+                // zip) never reach Composer — see RoutesCatalogInstalls.
+                if ($this->startLicensedInstall($package, $licenses, $installer, $marketplace)) {
                     return;
                 }
 
@@ -372,10 +405,17 @@ class PluginsPage extends Page
         return 'A trial is issued to your Magna Account, so connect one first.';
     }
 
+    private function installedDisplayName(string $name): string
+    {
+        $plugin = collect($this->installed)->firstWhere('name', $name);
+        $display = is_array($plugin) ? ($plugin['display_name'] ?? null) : null;
+
+        return is_string($display) && $display !== '' ? $display : $name;
+    }
+
     private function pendingDisplayName(): string
     {
-        $plugin = collect($this->available)->firstWhere('name', $this->pendingPluginName ?? '');
-        $name = is_array($plugin) ? ($plugin['display_name'] ?? null) : null;
+        $name = $this->availableField($this->pendingPluginName ?? '', 'display_name');
 
         return is_string($name) ? $name : ($this->pendingPluginName ?? '');
     }
@@ -389,6 +429,12 @@ class PluginsPage extends Page
         $verified = is_array($plugin) && ($plugin['verified'] ?? false) === true;
 
         $html = '<p class="text-sm text-gray-600 dark:text-gray-300">This plugin will be downloaded from the marketplace, then enabled on your site.</p>';
+
+        // Licence-delivered: the install claims a zero-cost licence into the
+        // connected Magna Account first, so say so before the click.
+        if (is_array($plugin) && ($plugin['claimable'] ?? false) === true) {
+            $html .= '<p class="mt-2 text-sm text-gray-600 dark:text-gray-300">A free licence is added to your connected Magna Account, which delivers the download.</p>';
+        }
 
         $html .= '<div class="mt-4"><p class="text-sm font-semibold text-gray-900 dark:text-white mb-1.5">Permissions requested</p>';
         if ($permissions !== []) {
@@ -458,7 +504,7 @@ class PluginsPage extends Page
             ->color('danger')
             ->action(function (): void {
                 try {
-                    app(PluginManager::class)->uninstall($this->pendingPluginName ?? '', removeFiles: true);
+                    $this->pluginManager()->uninstall($this->pendingPluginName ?? '', removeFiles: true);
                     Notification::make()->title('Plugin uninstalled.')->success()->send();
                     $url = static::getUrl();
                     $this->replaceUrl($url, 400);
@@ -487,7 +533,7 @@ class PluginsPage extends Page
             ->color('danger')
             ->action(function (): void {
                 try {
-                    app(PluginManager::class)->uninstall($this->pendingPluginName ?? '', purge: true, removeFiles: true);
+                    $this->pluginManager()->uninstall($this->pendingPluginName ?? '', purge: true, removeFiles: true);
                     Notification::make()->title('Plugin purged.')->success()->send();
                     $url = static::getUrl();
                     $this->replaceUrl($url, 400);
@@ -627,5 +673,15 @@ class PluginsPage extends Page
         }
 
         return $names;
+    }
+
+    /**
+     * One resolution point for the lifecycle manager — a Livewire page has no
+     * constructor injection for actions, and each inline app() call counts
+     * against the app() ratchet.
+     */
+    private function pluginManager(): PluginManager
+    {
+        return app(PluginManager::class);
     }
 }

@@ -8,7 +8,9 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use Magna\Content\EncryptedFieldRedactor;
 use Magna\Content\Entry;
 use Magna\Content\EntryAuditRecorder;
 use Magna\Content\EntryManager;
@@ -131,8 +133,21 @@ class EntryController extends ManagementController
 
         $entry = $this->findOrFail(Entry::type($type), $id, 'Entry');
 
+        $validator = Validator::make($request->all(), ['publish_at' => ['nullable', 'date']]);
+        $validator->after(function ($validator) use ($request, $entry): void {
+            // A draft copy publishes immediately by merging into its original,
+            // so there is nothing to schedule on it.
+            if ($entry->draft_of !== null && $request->filled('publish_at')) {
+                $validator->errors()->add('publish_at', 'A draft copy cannot be scheduled; it publishes immediately. Schedule the original entry instead.');
+            }
+        });
+
+        if ($validator->fails()) {
+            return response()->json(['errors' => $validator->errors()->toArray()], 422);
+        }
+
         $atRaw = $request->input('publish_at');
-        $at = is_string($atRaw) ? Carbon::parse($atRaw) : null;
+        $at = is_string($atRaw) && $atRaw !== '' ? Carbon::parse($atRaw) : null;
 
         $entry = $this->manager->publish($entry, $at, $this->actorId());
 
@@ -178,7 +193,7 @@ class EntryController extends ManagementController
     public function revisions(Request $request, string $type, string $id): JsonResponse
     {
         Gate::authorize("content.{$type}.view");
-        $this->resolveTypeOrFail($this->schema, $type);
+        $contentType = $this->resolveTypeOrFail($this->schema, $type);
 
         $entry = $this->findOrFail(Entry::type($type), $id, 'Entry');
 
@@ -194,7 +209,7 @@ class EntryController extends ManagementController
             'entry_id' => $r->entry_id,
             'entry_type' => $r->entry_type,
             'author_id' => $r->author_id,
-            'payload' => $r->payload,
+            'payload' => EncryptedFieldRedactor::redactPayload($r->payload, $contentType),
             'created_at' => $r->created_at->toIso8601String(),
         ])->all();
 

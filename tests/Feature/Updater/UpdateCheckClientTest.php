@@ -2,9 +2,12 @@
 
 declare(strict_types=1);
 
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\Client\Request;
+use Illuminate\Support\Facades\Exceptions;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Magna\Marketplace\Marketplace;
 use Magna\Updater\UpdateCheck;
 use Magna\Updater\UpdateCheckClient;
@@ -253,4 +256,23 @@ it('records no repair grant when the server sends none', function (): void {
 
     expect(UpdateCheck::core()?->hasRepairGrant())->toBeFalse()
         ->and(UpdateCheck::core()?->requires_php)->toBeNull();
+});
+
+it('still returns the result when persisting the answer fails', function (): void {
+    Http::fake([
+        Marketplace::API_BASE.'/updates' => Http::response([
+            'core' => ['latest_version' => '9.9.9', 'update_available' => true, 'changelog_url' => null],
+            'plugins' => [],
+        ]),
+    ]);
+
+    // A broken write store must not turn a successful check into a 500 on the
+    // admin page that triggered it: the class promises never to throw.
+    Schema::drop('update_checks');
+    Exceptions::fake();
+
+    $result = app(UpdateCheckClient::class)->checkIn();
+
+    expect($result?->core?->updateAvailable)->toBeTrue();
+    Exceptions::assertReported(QueryException::class);
 });

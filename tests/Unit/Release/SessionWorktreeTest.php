@@ -61,3 +61,22 @@ it('names the first-party suite the plugin copies exist for', function (): void 
     // The closing hint is the only instruction most sessions read.
     expect($script)->toContain('--testsuite=Unit,Feature,FirstPartyPlugins');
 });
+
+/**
+ * The copied .env used to point DB_DATABASE at the MAIN checkout's SQLite
+ * file. When larastan booted the app inside a phpstan worker, it read main's
+ * plugins table, whose base_path rows point at main's plugins-dev, and the
+ * plugin autoloader loaded MAIN's class files while phpstan analysed the
+ * worktree's copies at a different path — reflection and the analysed file
+ * disagreed, and the run invented dozens of nondeterministic errors. A
+ * worktree-private database with its base_path rows rewritten to the worktree
+ * root reports exactly what the main checkout reports (measured 2026-12-24:
+ * docs 28–74 phantom errors with main's database, 0 with the private copy).
+ */
+it('gives the worktree a private database with its plugin paths rewritten', function (): void {
+    $script = (string) file_get_contents(dirname(__DIR__, 3).'/bin/session-worktree.php');
+
+    expect($script)->toContain("\$privateDb = \$target.'/database/database.sqlite';")
+        ->toContain('UPDATE plugins SET base_path = REPLACE(base_path, ')
+        ->toContain("'DB_DATABASE='.str_replace('\\\\', '/', \$privateDb)");
+});

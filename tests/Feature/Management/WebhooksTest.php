@@ -7,6 +7,7 @@ use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Queue;
+use Magna\Audit\AuditLog;
 use Magna\Auth\Role;
 use Magna\Users\User;
 use Magna\Webhooks\Jobs\DispatchWebhookJob;
@@ -312,4 +313,81 @@ it('magna:webhooks:prune-deliveries deletes only entries older than the retentio
 
     expect(WebhookDelivery::find($old->id))->toBeNull()
         ->and(WebhookDelivery::find($recent->id))->not->toBeNull();
+});
+
+// ── Security audit 2026-12 ────────────────────────────────────────────────────
+
+it('returns the signing secret on create only, never on a read', function (): void {
+    $token = webhookAdminToken();
+
+    $id = $this->withToken($token)
+        ->postJson('/api/v1/manage/webhooks', ['url' => 'https://example.com/hook', 'events' => ['entry.created']])
+        ->assertCreated()
+        ->assertJsonPath('data.secret', fn ($secret): bool => is_string($secret) && $secret !== '')
+        ->json('data.id');
+
+    $this->withToken($token)->getJson('/api/v1/manage/webhooks/'.$id)->assertOk()->assertJsonMissingPath('data.secret');
+    $this->withToken($token)->getJson('/api/v1/manage/webhooks')->assertOk()->assertJsonMissingPath('data.0.secret');
+    $this->withToken($token)->putJson('/api/v1/manage/webhooks/'.$id, ['active' => false])->assertOk()->assertJsonMissingPath('data.secret');
+});
+
+it('rotates the signing secret and returns the new one once', function (): void {
+    $token = webhookAdminToken();
+
+    $sub = WebhookSubscription::create(['url' => 'https://example.com/hook', 'secret' => 'old-secret', 'events' => ['entry.created'], 'active' => true]);
+
+    $new = $this->withToken($token)
+        ->postJson('/api/v1/manage/webhooks/'.$sub->id.'/rotate-secret')
+        ->assertOk()
+        ->json('data.secret');
+
+    expect($new)->toBeString()->not->toBe('old-secret')->and(strlen($new))->toBe(32)
+        ->and($sub->fresh()?->secret)->toBe($new);
+
+    $this->withToken($token)->getJson('/api/v1/manage/webhooks/'.$sub->id)->assertJsonMissingPath('data.secret');
+    expect(AuditLog::query()->where('action', 'webhooks.secret_rotated')->exists())->toBeTrue();
+});
+
+it('forbids rotating a secret without webhooks.manage and 404s on an unknown webhook', function (): void {
+    $sub = WebhookSubscription::create(['url' => 'https://example.com/hook', 'secret' => 'old-secret', 'events' => ['entry.created'], 'active' => true]);
+
+    $this->withToken(noPermToken())->postJson('/api/v1/manage/webhooks/'.$sub->id.'/rotate-secret')->assertForbidden();
+    $this->withToken(webhookAdminToken())->postJson('/api/v1/manage/webhooks/nope/rotate-secret')->assertNotFound();
+
+    expect($sub->fresh()?->secret)->toBe('old-secret');
+});
+
+it('rejects event keys that are not in the catalogue on create and update', function (): void {
+    $token = webhookAdminToken();
+
+    $this->withToken($token)
+        ->postJson('/api/v1/manage/webhooks', ['url' => 'https://example.com/hook', 'events' => ['entry.created', 'entry.explode']])
+        ->assertStatus(422)
+        ->assertJsonValidationErrors(['events.1']);
+
+    $sub = WebhookSubscription::create(['url' => 'https://example.com/hook', 'secret' => 's', 'events' => ['entry.created'], 'active' => true]);
+
+    $this->withToken($token)
+        ->putJson('/api/v1/manage/webhooks/'.$sub->id, ['events' => ['nope']])
+        ->assertStatus(422);
+
+    expect($sub->fresh()?->events)->toBe(['entry.created']);
+});
+
+it('audit-logs webhook create, update and delete without leaking the secret', function (): void {
+    $token = webhookAdminToken();
+
+    $id = $this->withToken($token)
+        ->postJson('/api/v1/manage/webhooks', ['url' => 'https://example.com/hook', 'events' => ['entry.created']])
+        ->json('data.id');
+    $secret = WebhookSubscription::query()->findOrFail($id)->secret;
+
+    $this->withToken($token)->putJson('/api/v1/manage/webhooks/'.$id, ['active' => false])->assertOk();
+    $this->withToken($token)->deleteJson('/api/v1/manage/webhooks/'.$id)->assertNoContent();
+
+    foreach (['webhooks.created', 'webhooks.updated', 'webhooks.deleted'] as $action) {
+        expect(AuditLog::query()->where('action', $action)->where('subject_id', $id)->exists())->toBeTrue("missing {$action}");
+    }
+
+    expect(json_encode(AuditLog::query()->get()->toArray()))->not->toContain($secret);
 });

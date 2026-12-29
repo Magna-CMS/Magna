@@ -4,6 +4,8 @@
 
 <h1 align="center">Magna CMS</h1>
 
+<p align="center"><a href="https://magna.jrstudios.dev">Website</a> · <a href="https://magna.jrstudios.dev/docs">Documentation</a> · <a href="https://discord.gg/Wby3nKb4A">Discord</a></p>
+
 <p align="center">
   <strong>An open-source headless CMS for Laravel developers.</strong><br>
   Model content visually, deliver it through a scoped REST API, and extend it with Composer-based plugins — with an optional website when you want one.
@@ -412,6 +414,8 @@ Authorization: Bearer mag_del_your_delivery_key_here
 ```
 
 Generate keys in **Admin → API → API Keys** — choose `Delivery` scope for read-only public access.
+
+API keys sent as the `X-Magna-Key` / `X-Magna-Secret` header pair are for server-to-server calls only and are intentionally not allowed cross-origin; browser clients should use bearer tokens.
 
 ### Endpoints
 

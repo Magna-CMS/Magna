@@ -95,12 +95,18 @@ function release_filter_path_repositories(array $composer, array $strip, callabl
  * gone that constraint would resolve to the package's dev branch on Packagist,
  * so it is swapped for the stable range the source's own branch alias declares.
  *
+ * A bundled package (`$keep`) travels inside the archive instead: its path
+ * repository stays — the builder rewrites the URL to the in-archive copy —
+ * but its branch constraint is still swapped for the public range, because
+ * the verify step rejects any `@dev` / `dev-*` pin wherever it points.
+ *
  * @param  array<string, mixed>  $composer
  * @param  callable(string): ?string  $resolvePackageName  url -> package name
  * @param  callable(string): ?string  $resolveConstraint  url -> public constraint
+ * @param  list<string>  $keep  bundled packages whose path repository ships in the archive
  * @return array<string, mixed>
  */
-function release_publicise_path_repositories(array $composer, callable $resolvePackageName, callable $resolveConstraint): array
+function release_publicise_path_repositories(array $composer, callable $resolvePackageName, callable $resolveConstraint, array $keep = []): array
 {
     foreach (($composer['repositories'] ?? []) as $repo) {
         if (! is_array($repo) || ($repo['type'] ?? null) !== 'path' || ! isset($repo['url'])) {
@@ -127,7 +133,9 @@ function release_publicise_path_repositories(array $composer, callable $resolveP
 
     $composer['repositories'] = array_values(array_filter(
         $composer['repositories'] ?? [],
-        static fn ($repo): bool => ! is_array($repo) || ($repo['type'] ?? null) !== 'path',
+        static fn ($repo): bool => ! is_array($repo)
+            || ($repo['type'] ?? null) !== 'path'
+            || in_array($resolvePackageName((string) ($repo['url'] ?? '')), $keep, true),
     ));
 
     return $composer;

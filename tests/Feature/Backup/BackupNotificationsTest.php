@@ -26,13 +26,13 @@ beforeEach(function (): void {
 });
 
 afterEach(function (): void {
-    Storage::disk('public')->deleteDirectory((string) config('backup.backup.name'));
+    Storage::disk('magna_backups')->deleteDirectory((string) config('backup.backup.name'));
 });
 
 function notifiableSettings(array $overrides = []): BackupSettings
 {
     $settings = BackupSettings::get();
-    $settings->disk = 'public';
+    $settings->disk = 'server';
     $settings->include_database = false;
     $settings->include_files = false;
     $settings->include_config = true;

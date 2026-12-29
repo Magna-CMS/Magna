@@ -33,6 +33,9 @@ return [
 
     'allowed_origins_patterns' => [],
 
+    // The X-Magna-Key / X-Magna-Secret pair (ApiKeyMiddleware) is server-to-server
+    // only and intentionally not allowed cross-origin: a secret must never ship to a
+    // browser. Browser clients authenticate with bearer tokens (Authorization).
     'allowed_headers' => [
         'Authorization',
         'Content-Type',

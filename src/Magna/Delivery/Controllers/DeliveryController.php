@@ -154,20 +154,33 @@ abstract class DeliveryController extends Controller
     }
 
     /** The final JSON response for a fresh (non-cached) body. */
-    protected function deliveryResponse(string $json, string $etagValue, SurrogateKeyCollector $keys, string $cacheStatus): Response
+    protected function deliveryResponse(Request $request, string $json, string $etagValue, SurrogateKeyCollector $keys, string $cacheStatus): Response
     {
         return response($json, 200, [
             'Content-Type' => 'application/json',
             'ETag' => $etagValue,
-            'Cache-Control' => 'public, s-maxage=60, stale-while-revalidate=300',
+            'Cache-Control' => $this->isCredentialed($request)
+                ? 'private'
+                : 'public, s-maxage=60, stale-while-revalidate=300',
             'Surrogate-Key' => $keys->headerValue(),
             'X-Cache' => $cacheStatus,
         ]);
     }
 
-    protected function cachedResponse(string $body, SurrogateKeyCollector $keys): Response
+    /**
+     * Whether the caller presented a bearer token or API key. A shared cache
+     * must never store such a response and replay it to another caller.
+     */
+    protected function isCredentialed(Request $request): bool
     {
-        return $this->deliveryResponse($body, '"'.hash('sha256', $body).'"', $keys, 'HIT');
+        return $request->bearerToken() !== null
+            || $request->headers->has('X-Magna-Key')
+            || $request->user() !== null;
+    }
+
+    protected function cachedResponse(Request $request, string $body, SurrogateKeyCollector $keys): Response
+    {
+        return $this->deliveryResponse($request, $body, '"'.hash('sha256', $body).'"', $keys, 'HIT');
     }
 
     /**
@@ -181,6 +194,7 @@ abstract class DeliveryController extends Controller
      * @param  callable(): Response  $build
      */
     protected function rebuildWithStampedeProtection(
+        Request $request,
         ResponseCacheService $responseCache,
         string $bodyCacheKey,
         string $typeHandle,
@@ -189,14 +203,18 @@ abstract class DeliveryController extends Controller
     ): Response {
         $cachedBody = $responseCache->get($bodyCacheKey, $typeHandle);
         if ($cachedBody !== null) {
-            return $this->cachedResponse($cachedBody, $keys);
+            $keys->merge($responseCache->getKeys($bodyCacheKey, $typeHandle));
+
+            return $this->cachedResponse($request, $cachedBody, $keys);
         }
 
         $wonLock = $responseCache->tryLock($bodyCacheKey);
         if (! $wonLock) {
             $stale = $responseCache->getStale($bodyCacheKey);
             if ($stale !== null) {
-                return $this->cachedResponse($stale, $keys);
+                $keys->merge($responseCache->getStaleKeys($bodyCacheKey));
+
+                return $this->cachedResponse($request, $stale, $keys);
             }
             // No stale copy — fall through to a fresh build.
         }

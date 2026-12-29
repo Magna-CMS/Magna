@@ -49,4 +49,23 @@ final class EncryptedFieldRedactor
 
         return $data;
     }
+
+    /**
+     * Replace every set encrypted-field value in a stored snapshot (a revision
+     * payload) with {@see self::PLACEHOLDER}, the same shape a management read
+     * of the live entry shows.
+     *
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    public static function redactPayload(array $payload, ContentType $type): array
+    {
+        foreach ($type->encryptedFieldHandles() as $handle) {
+            if (($payload[$handle] ?? null) !== null) {
+                $payload[$handle] = self::PLACEHOLDER;
+            }
+        }
+
+        return $payload;
+    }
 }

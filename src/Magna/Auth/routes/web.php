@@ -54,6 +54,7 @@ Route::middleware('guest')->group(function (): void {
 
     // 2FA challenge (reached after password auth, before session is fully established)
     Route::get('/two-factor-challenge', [TwoFactorChallengeController::class, 'showForm'])
+        ->middleware('throttle:30,1')
         ->name('auth.two-factor.challenge');
     // A 6-digit TOTP is ~1M combinations and the verifier accepts a small
     // window of them at any moment, so an unthrottled challenge is brute-
@@ -80,14 +81,19 @@ Route::middleware(['auth', EnsureTwoFactorEnrolled::class])->group(function (): 
 
     // 2FA management (JSON API-style, consumed by admin UI in Stage 10)
     Route::post('/two-factor/enrol', [TwoFactorSetupController::class, 'enrol'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.enrol');
     Route::post('/two-factor/confirm', [TwoFactorSetupController::class, 'confirm'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.confirm');
     Route::delete('/two-factor', [TwoFactorSetupController::class, 'disable'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.disable');
     Route::get('/two-factor/recovery-codes', [TwoFactorSetupController::class, 'recoveryCodes'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.recovery-codes');
     Route::post('/two-factor/recovery-codes', [TwoFactorSetupController::class, 'regenerateRecoveryCodes'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.recovery-codes.regenerate');
 
     // S1-06: mandatory-enrollment setup page. Not wrapped in
@@ -95,7 +101,9 @@ Route::middleware(['auth', EnsureTwoFactorEnrolled::class])->group(function (): 
     // AuthServiceProvider) — this route group is exactly what that
     // middleware must let through to avoid a redirect loop.
     Route::get('/two-factor-setup', [TwoFactorSetupController::class, 'showSetupForm'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.setup');
     Route::post('/two-factor-setup', [TwoFactorSetupController::class, 'storeSetup'])
+        ->middleware('throttle:10,1')
         ->name('auth.two-factor.setup.store');
 });

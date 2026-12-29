@@ -13,6 +13,7 @@ use Magna\MagnaServiceProvider;
 use Magna\Plugins\PluginDiscovery;
 use Magna\Plugins\PluginInfo;
 use Magna\Plugins\PluginManager;
+use Magna\Plugins\PluginRecord;
 use Magna\Support\Version;
 use Magna\Updater\InstalledVersionRecorder;
 use Throwable;
@@ -34,6 +35,12 @@ class PluginInstaller
     /** Which kind of run is in progress, so every failure path words itself right. */
     private bool $runningUpdate = false;
 
+    /**
+     * Whether the plugins table already had a row for the package when this
+     * run started. A rollback only forgets a row this run created.
+     */
+    private bool $recordedBefore = false;
+
     public function __construct(
         private readonly MarketplaceClient $marketplace,
         private readonly PluginManager $plugins,
@@ -42,6 +49,7 @@ class PluginInstaller
         private readonly InstalledVersionRecorder $versions = new InstalledVersionRecorder,
         private readonly AdminAssetPublisher $assets = new AdminAssetPublisher,
         private readonly RenderedOutputRefresher $rendered = new RenderedOutputRefresher,
+        private readonly PathInstallDetector $pathInstalls = new PathInstallDetector,
     ) {}
 
     public function install(string $package): InstallState
@@ -66,6 +74,14 @@ class PluginInstaller
     {
         $this->runningUpdate = $update;
         $this->setProgress($package, InstallState::Running, 'Starting…');
+
+        // A plugin installed from a local folder cannot be moved to a release
+        // by Composer — the folder's repository outranks every other. Say so
+        // before running anything; the panel normally catches this earlier,
+        // this covers a job queued some other way.
+        if ($update && $this->pathInstalls->isPathInstalled($package)) {
+            return $this->fail($package, PathInstallDetector::noticeBody($package));
+        }
 
         if (! $this->composer->isAvailable()) {
             return $this->fail($package, 'Composer is not available on this server, so plugins cannot be installed automatically.');
@@ -107,15 +123,23 @@ class PluginInstaller
             // Read BEFORE Composer touches the tree: on an update this is the
             // version to go back to, and after `require` nothing records it.
             $previous = $update ? $this->findInstalled($package)?->manifest->version : null;
+            $this->recordedBefore = PluginRecord::query()->where('name', $package)->exists();
 
             $this->setProgress($package, InstallState::Running, 'Downloading…');
             $required = $this->changeTree(['require', $package.':'.$listing->version]);
             if (! $required->successful()) {
+                $licenceHint = $this->explainLicensedDelivery($package, $required->output);
+
+                if ($licenceHint !== null) {
+                    return $this->fail($package, $licenceHint);
+                }
+
+                $failure = ComposerFailureSummary::from($required->output, $update);
+
                 return $this->fail(
                     $package,
-                    "Composer could not install the plugin.\n"
-                    .$this->explainStaleListing($package, $listing->version, $required->output)
-                    .$required->output,
+                    $failure->summary($this->explainStaleListing($package, $listing->version, $required->output)),
+                    $failure->details,
                 );
             }
 
@@ -128,6 +152,11 @@ class PluginInstaller
             try {
                 $this->plugins->enable($package);
             } catch (Throwable $e) {
+                // The toast's one line is all an admin ever saw of this
+                // failure; the stack trace behind it cost a blind debugging
+                // session in production. Reported like any other failed run.
+                report($e);
+
                 $this->rollBack($package, $previous);
 
                 return $this->fail(
@@ -196,9 +225,45 @@ class PluginInstaller
      */
     private function rollBack(string $package, ?string $previousVersion): void
     {
-        $previousVersion === null
-            ? $this->changeTree(['remove', $package])
-            : $this->changeTree(['require', $package.':'.$previousVersion]);
+        if ($previousVersion !== null) {
+            $this->changeTree(['require', $package.':'.$previousVersion]);
+
+            return;
+        }
+
+        $this->forgetFailedInstall($package);
+        $this->changeTree(['remove', $package]);
+    }
+
+    /**
+     * Drop the registration a failed enable() left behind on a fresh install.
+     *
+     * enable() commits the plugins row (enabled) before it creates the
+     * plugin's content-type tables, and that DDL is where it can still fail:
+     * on MariaDB, Magna Pages died there with error 1071. Removing only the
+     * package left the row, so the Plugins page listed an installed plugin
+     * whose files were gone, its Enable button did nothing, and the next boot
+     * auto-disabled it for a missing entry class.
+     *
+     * An uninstall without purge, before Composer removes the files so the
+     * plugin's disable() hook can still load: the row and its content-type
+     * registrations go, and any table the attempt created is kept, which is
+     * how every uninstall treats data. A row that existed before this run is
+     * not this run's to remove.
+     */
+    private function forgetFailedInstall(string $package): void
+    {
+        if ($this->recordedBefore || ! PluginRecord::query()->where('name', $package)->exists()) {
+            return;
+        }
+
+        try {
+            $this->plugins->uninstall($package);
+        } catch (Throwable $e) {
+            // The package still has to come off disk; the operator sees the
+            // enable failure either way, and this is logged with it.
+            Log::warning("Plugin [{$package}] failed to enable and its record could not be removed: {$e->getMessage()}");
+        }
     }
 
     /**
@@ -307,7 +372,7 @@ class PluginInstaller
     /**
      * Current install progress for a package.
      *
-     * @return array{state: string|null, message: string, waiting_seconds: int, kind: string}
+     * @return array{state: string|null, message: string, details: string|null, waiting_seconds: int, kind: string}
      */
     public static function progress(string $package): array
     {
@@ -326,7 +391,7 @@ class PluginInstaller
     }
 
     /**
-     * A plain sentence in front of Composer's resolver output when the failure
+     * A plain sentence, offered in place of Composer's resolver line, when the failure
      * is that the marketplace pinned a version the package no longer publishes.
      *
      * magna-cms/docs was approved at v1.1.0, the tag was later replaced by
@@ -337,10 +402,10 @@ class PluginInstaller
      * a broken installer rather than a stale listing. Read out of Composer's own
      * output: no extra network call in a path that has already failed.
      */
-    private function explainStaleListing(string $package, string $version, string $output): string
+    private function explainStaleListing(string $package, string $version, string $output): ?string
     {
         if (! str_contains($output, 'exact version match') || ! str_contains($output, 'does not match the constraint')) {
-            return '';
+            return null;
         }
 
         $found = preg_match('/found\s+'.preg_quote($package, '/').'\[([^\]]+)\]/', $output, $m) === 1
@@ -348,13 +413,37 @@ class PluginInstaller
             : '';
 
         return "The marketplace lists {$version}, which {$package} no longer publishes.{$found}"
-            ." Ask the developer to submit the current release — the listing cannot install until it names a published version.\n\n";
+            .' Ask the developer to submit the current release — the listing cannot install until it names a published version.';
     }
 
-    private function fail(string $package, string $message): InstallState
+    /**
+     * The whole failure message when Composer cannot see the package at all —
+     * the signature of a licence-delivered plugin that reached the Composer
+     * lane by mistake.
+     *
+     * magna/defence (proprietary, hub-hosted, not on Packagist) listed in the
+     * catalog and its Install button died in "Root composer.json requires
+     * magna/defence, it could not be found in any version" — accurate, and
+     * useless to an admin who has never heard of Composer. Such a plugin is
+     * installed through its licence (the Account Centre / the catalog's own
+     * licensed install), so say that instead of printing the resolver log.
+     * Returns null when the output is any other kind of failure.
+     */
+    private function explainLicensedDelivery(string $package, string $output): ?string
+    {
+        if (! str_contains($output, 'could not be found in any version')) {
+            return null;
+        }
+
+        return "{$package} is not installable from the public package registry — it is delivered by licence."
+            .' Connect your Magna Account and install it from the plugin catalog or the Magna Account page.'
+            .' If it keeps failing, ask the marketplace operator to check the listing\'s delivery channel.';
+    }
+
+    private function fail(string $package, string $message, ?string $details = null): InstallState
     {
         InstallProgress::clearPending($package);
-        $this->setProgress($package, InstallState::Failed, $message);
+        $this->setProgress($package, InstallState::Failed, $message, $details);
 
         $this->tellAdmins(
             "Couldn't ".($this->runningUpdate ? 'update' : 'install')." {$package}",
@@ -365,8 +454,8 @@ class PluginInstaller
         return InstallState::Failed;
     }
 
-    private function setProgress(string $package, InstallState $state, string $message): void
+    private function setProgress(string $package, InstallState $state, string $message, ?string $details = null): void
     {
-        InstallProgress::set($package, $state, $message);
+        InstallProgress::set($package, $state, $message, $details);
     }
 }
