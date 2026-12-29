@@ -81,7 +81,7 @@ class TwoFactorService
         $count ??= Config::integer('magna.two_factor.recovery_codes', 8);
 
         return array_map(
-            fn (): string => sprintf('%s-%s', bin2hex(random_bytes(5)), bin2hex(random_bytes(5))),
+            fn (int $index): string => sprintf('%s-%s', bin2hex(random_bytes(5)), bin2hex(random_bytes(5))),
             range(1, $count),
         );
     }

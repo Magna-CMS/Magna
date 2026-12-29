@@ -36,7 +36,7 @@ class FolderController extends ManagementController
             'parent_id' => ['nullable', 'string'],
         ]);
 
-        $parentId = isset($validated['parent_id']) && is_string($validated['parent_id'])
+        $parentId = isset($validated['parent_id'])
             ? $validated['parent_id']
             : null;
 
