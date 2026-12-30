@@ -124,7 +124,9 @@
         },
         "audit": {
             "ignore": {
-                "GHSA-84qc-g7hh-cwgg": "openspout DoS via crafted XLSX/ODS upload; fixed only in 5.16.1+, Filament 5 pins ^4.23 and no patched 4.x exists (2026-12-24). Admin-only upload path, worst case memory exhaustion. Remove when a patched 4.x or a Filament release allowing openspout 5 ships."
+                "GHSA-84qc-g7hh-cwgg": "openspout DoS via crafted XLSX/ODS upload; fixed only in 5.16.1+, Filament 5 pins ^4.23 and no patched 4.x exists (2026-12-24). Admin-only upload path, worst case memory exhaustion. Remove when a patched 4.x or a Filament release allowing openspout 5 ships.",
+                "GHSA-7g7f-p94m-g5hm": "openspout XLSX reader: many sheets pointing at one XML file exhaust memory; XLSX/ODS reader memory exhaustion on crafted files; affects 4.x to 4.33.1 and 5.x to 5.20.1, Filament 5 pins ^4.23 and no patched 4.x exists (2026-12-30). Admin-only upload path, worst case memory exhaustion. Remove when a patched 4.x or a Filament release allowing a patched openspout ships.",
+                "GHSA-pq3h-25qj-3r5g": "openspout XLSX and ODS readers: unbounded memory use on crafted files; XLSX/ODS reader memory exhaustion on crafted files; affects 4.x to 4.33.1 and 5.x to 5.20.1, Filament 5 pins ^4.23 and no patched 4.x exists (2026-12-30). Admin-only upload path, worst case memory exhaustion. Remove when a patched 4.x or a Filament release allowing a patched openspout ships."
             }
         }
     },
