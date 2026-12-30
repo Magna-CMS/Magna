@@ -19,9 +19,22 @@ namespace Magna\Webhooks\Support;
  * IPv6. Must be called both when a subscription's URL is set (create/update)
  * and again immediately before each dispatch/retry, since DNS can be
  * rebound between the two.
+ *
+ * The lookup itself goes through a {@see HostResolver} (real DNS unless a test
+ * installs another with useResolver()) so tests can answer it deterministically
+ * instead of hitting the network; the range checks below run on whatever that
+ * resolver returns either way.
  */
 final class WebhookUrlGuard
 {
+    private static ?HostResolver $resolver = null;
+
+    /** Swap the host lookup (tests); null restores real DNS. */
+    public static function useResolver(?HostResolver $resolver): void
+    {
+        self::$resolver = $resolver;
+    }
+
     /**
      * @throws WebhookUrlBlockedException if the URL is missing, uses a
      *                                    disallowed scheme, or resolves to a non-routable address.
@@ -122,20 +135,7 @@ final class WebhookUrlGuard
             return [$host];
         }
 
-        $records = @dns_get_record($host, DNS_A | DNS_AAAA);
-        if ($records === false || $records === []) {
-            throw new WebhookUrlBlockedException("Webhook URL host \"{$host}\" could not be resolved.");
-        }
-
-        $ips = [];
-        foreach ($records as $record) {
-            if (isset($record['ip']) && is_string($record['ip'])) {
-                $ips[] = $record['ip'];
-            } elseif (isset($record['ipv6']) && is_string($record['ipv6'])) {
-                $ips[] = $record['ipv6'];
-            }
-        }
-
+        $ips = (self::$resolver ??= new DnsHostResolver)->resolve($host);
         if ($ips === []) {
             throw new WebhookUrlBlockedException("Webhook URL host \"{$host}\" could not be resolved.");
         }

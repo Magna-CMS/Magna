@@ -11,11 +11,27 @@ use Magna\Audit\AuditLog;
 use Magna\Auth\Role;
 use Magna\Users\User;
 use Magna\Webhooks\Jobs\DispatchWebhookJob;
+use Magna\Webhooks\Support\WebhookUrlGuard;
 use Magna\Webhooks\WebhookDelivery;
 use Magna\Webhooks\WebhookSubscription;
+use Tests\Support\FakeHostResolver;
 use Tests\TestCase;
 
 uses(TestCase::class, RefreshDatabase::class);
+
+// The SSRF guard (S1-04) resolves the webhook host both when a URL is saved and
+// again before every dispatch. Answer those lookups from a fake so the tests
+// below don't depend on the machine's DNS — under a full-suite run the real
+// lookup for example.com was slow enough to fail, turning creates into a 422.
+// The guard's own behaviour is unaffected: it still range-checks whatever comes
+// back, and the unresolvable-host case is covered explicitly below.
+beforeEach(function (): void {
+    WebhookUrlGuard::useResolver(new FakeHostResolver);
+});
+
+afterEach(function (): void {
+    WebhookUrlGuard::useResolver(null);
+});
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -59,6 +75,24 @@ it('creates a webhook subscription and generates a secret', function (): void {
     expect($response->json('data.secret'))->not->toBeEmpty()
         ->and($response->json('data.url'))->toBe('https://example.com/hook')
         ->and($response->json('data.events'))->toContain('entry.published');
+});
+
+// Guards the fake above: swapping the resolver must not quietly turn the SSRF
+// check into a pass-through. A host that resolves to nothing still fails closed.
+it('rejects a webhook URL whose host does not resolve', function (): void {
+    WebhookUrlGuard::useResolver((new FakeHostResolver)->map('nowhere.example', []));
+
+    $token = webhookAdminToken();
+
+    $this->withToken($token)
+        ->postJson('/api/v1/manage/webhooks', [
+            'url' => 'https://nowhere.example/hook',
+            'events' => ['entry.published'],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('errors.url.0', 'Webhook URL host "nowhere.example" could not be resolved.');
+
+    expect(WebhookSubscription::count())->toBe(0);
 });
 
 it('lists webhook subscriptions', function (): void {
