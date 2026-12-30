@@ -283,6 +283,15 @@ class InstallController extends Controller
         ];
     }
 
+    /**
+     * The returned path is a safe file target: it is checked below to end in
+     * .sqlite, and its directory must resolve inside the application root and
+     * outside public/, otherwise the default database path is returned. Psalm
+     * cannot follow that containment check, so it is declared as the file-path
+     * sanitiser for taint analysis.
+     *
+     * @psalm-taint-escape file
+     */
     private function sqlitePath(Request $request): string
     {
         $path = $request->string('sqlite_path')->toString();

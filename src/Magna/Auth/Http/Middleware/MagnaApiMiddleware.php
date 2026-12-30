@@ -39,9 +39,12 @@ class MagnaApiMiddleware
             return $this->apiKeys->handle($request, $next, $requiredScope);
         }
 
+        /** @var class-string<MagnaToken> $tokenModel */
+        $tokenModel = Sanctum::$personalAccessTokenModel;
+
         /** @var MagnaToken|null $token */
         $token = $request->bearerToken()
-            ? Sanctum::$personalAccessTokenModel::findToken($request->bearerToken())
+            ? $tokenModel::findToken($request->bearerToken())
             : null;
 
         if ($token === null) {

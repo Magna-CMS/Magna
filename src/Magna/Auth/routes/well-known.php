@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Illuminate\Http\Response;
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Route;
 
 /**
@@ -10,8 +11,7 @@ use Illuminate\Support\Facades\Route;
  * Gives security researchers a canonical place to report vulnerabilities.
  */
 Route::get('/.well-known/security.txt', function (): Response {
-    $rawUrl = config('app.url', '');
-    $appUrl = rtrim(is_string($rawUrl) ? $rawUrl : '', '/');
+    $appUrl = rtrim(Config::string('app.url', ''), '/');
     $expires = now()->utc()->addYear()->toIso8601ZuluString();
 
     $content = implode("\n", [

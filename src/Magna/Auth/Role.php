@@ -28,6 +28,7 @@ class Role extends Model
     {
         return [
             'is_super_admin' => 'boolean',
+            'requires_two_factor' => 'boolean',
         ];
     }
 

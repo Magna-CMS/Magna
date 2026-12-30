@@ -38,7 +38,7 @@ class EnsureTwoFactorEnrolled
         }
 
         $roleRequires = $user->roles->contains(
-            fn ($role): bool => (bool) $role->requires_two_factor,
+            fn ($role): bool => $role->requires_two_factor,
         );
 
         if (! $roleRequires) {

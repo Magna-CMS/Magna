@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Magna\Auth;
 
+use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Magna\Users\User;
 
@@ -30,8 +31,7 @@ class SuspendedAccessRevoker
         // that reads isActive() — matching this model's existing "best
         // effort" precedent elsewhere.
         if (config('session.driver') === 'database') {
-            $sessionTable = config('session.table');
-            DB::table(is_string($sessionTable) ? $sessionTable : 'sessions')
+            DB::table(Config::string('session.table', 'sessions'))
                 ->where('user_id', $user->getKey())
                 ->delete();
         }
