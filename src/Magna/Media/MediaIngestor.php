@@ -8,6 +8,7 @@ use enshrined\svgSanitize\Sanitizer;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Intervention\Image\Drivers\Gd\Driver;
+use Intervention\Image\Format;
 use Intervention\Image\ImageManager;
 use Magna\Media\Exceptions\MediaIngestException;
 use Magna\Media\Exceptions\MimeTypeNotAllowedException;
@@ -365,9 +366,8 @@ class MediaIngestor
     private function processImage(string $sourcePath, string $mime): array
     {
         $manager = new ImageManager(new Driver);
-
         try {
-            $image = $manager->read($sourcePath);
+            $image = $manager->decodePath($sourcePath);
         } catch (\Throwable $e) {
             // A file that content-sniffs as a supported image MIME but
             // isn't actually well-formed (polyglot, truncated, corrupt)
@@ -383,11 +383,11 @@ class MediaIngestor
         $quality = MediaSettings::get()->default_image_quality;
 
         $encoded = match ($mime) {
-            'image/jpeg' => $image->toJpeg($quality),
-            'image/png' => $image->toPng(),
-            'image/gif' => $image->toGif(),
-            'image/webp' => $image->toWebp($quality),
-            'image/avif' => $image->toAvif($quality),
+            'image/jpeg' => $image->encodeUsingFormat(Format::JPEG, quality: $quality),
+            'image/png' => $image->encodeUsingFormat(Format::PNG),
+            'image/gif' => $image->encodeUsingFormat(Format::GIF),
+            'image/webp' => $image->encodeUsingFormat(Format::WEBP, quality: $quality),
+            'image/avif' => $image->encodeUsingFormat(Format::AVIF, quality: $quality),
             default => throw new MediaIngestException("Unsupported image MIME: {$mime}"),
         };
 
